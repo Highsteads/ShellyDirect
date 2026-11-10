@@ -12,12 +12,12 @@ The newest version is at the top.
 **Each device now says whether Indigo is connected to it.**
 
 - **A new state, Live Connection to Indigo.** Every mains Shelly device (relays and plugs, the Uni, covers, dimmers, the RGBW, the i4 and energy meters) has a new state, `liveConnection`. It is true while the plugin's [live connection](live-connection.md) to that Shelly is up and false when it is not, so you can see it in the device's state list, put it on a control page or run a trigger when it changes. It follows the connection within about ten seconds. Battery sensors and BLU devices never hold a live connection, so they do not have the state.
-- **It is false whenever the connection is not there, whatever the reason:** the Shelly is off the network, the device is disabled in Indigo, **Live Connection to Each Shelly** is unticked, or a Shelly username and password are set. It also starts false each time the plugin starts and turns true once the connection is really up. A connection that drops and comes straight back is not recorded, so SQL Logger does not fill with rows.
+- **It is false whenever the connection is not there, whatever the reason:** the Shelly is off the network, the device is disabled in Indigo, **Live Connection to Each Shelly** is unticked, or a Shelly username and password are set. It is set false when the plugin stops or is disabled, starts false each time the plugin starts, and turns true once the connection is really up. A connection that drops and comes straight back is not recorded, so SQL Logger does not fill with rows.
 - **Three older states now say what they really are.** `wsConnected`, `cloudConnected` and `mqttConnected` describe links the Shelly makes outwards by itself: to a websocket server you have told it to call, to Shelly's cloud, and to an MQTT broker. They never described Indigo's connection, which is why `wsConnected` reads false on a Shelly that Indigo is connected to. Their names are unchanged, so your triggers still work, but their labels in Indigo now start with "Shelly's Own". Use **Live Connection to Indigo** to know whether Indigo is connected.
 - **Show Plugin Info names any device without a live connection,** under its **Live Connections** line, and **Device Health Summary** has a new **Live** column.
 - **A device you enable or disable gets or loses its connection within about ten seconds,** not a minute.
 
-Your existing devices gain the new state by themselves when the plugin restarts after the update.
+Your existing devices gain the new state by themselves when the plugin restarts after the update. A device that is disabled in Indigo gains it the first time you enable it.
 
 ## 4.4.1 — 6 November 2026
 

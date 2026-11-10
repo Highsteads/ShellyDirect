@@ -18,12 +18,12 @@ Every mains Shelly device — relays and plugs, the Uni, covers, dimmers, the RG
 | A mains Shelly with the connection up | True |
 | A mains Shelly that is off the network, or whose connection has dropped | False, until the plugin has reconnected |
 | One output of a Shelly with several | The same as its other outputs: they share one connection |
-| Disabled in Indigo | False |
+| Disabled in Indigo | False. A device that was already disabled when you updated to 4.5.0 gains the state the first time you enable it |
 | Any mains Shelly while **Live Connection to Each Shelly** is unticked, or while a Shelly username and password are set | False, because the plugin does not use the connection then |
 | An H&T, Smoke or Flood sensor | Does not have the state. Battery sensors sleep and never hold a connection |
 | A BLU button or BLU sensor | Does not have the state. It reaches Indigo through another Shelly, and that Shelly's own device shows the connection |
 
-The state follows the connection within about ten seconds. A connection that drops and comes straight back is not recorded. It starts false each time the plugin starts, and it keeps its last value while the plugin itself is stopped.
+The state follows the connection within about ten seconds. A connection that drops and comes straight back is not recorded. It is set false when the plugin stops or is disabled, and starts false each time the plugin starts, so a device never says connected while the plugin is not running. The one exception is a plugin that Indigo had to force to quit: the state then keeps its last value until the plugin next starts.
 
 **Device Online** and **Live Connection to Indigo** are different things. A Shelly can be online, answering the plugin's checks, with no live connection. It is then read every 30 seconds or so instead of reporting each change as it happens.
 

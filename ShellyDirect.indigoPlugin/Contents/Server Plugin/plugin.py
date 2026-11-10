@@ -13,8 +13,11 @@
 #     compares the state with the link and writes only when they differ
 #     (clearErrorState=False), from the plugin's own thread on every tick;
 #     the link threads write nothing. deviceStartComm seeds it (False at
-#     plugin start, before any link exists), deviceStopComm writes False,
-#     nothing is written once the plugin is stopping (v4.3.5 rule).
+#     plugin start, before any link exists), deviceStopComm writes False
+#     (for one device, and for all of them when the plugin stops, so none
+#     reads connected while the plugin is off); the tick writes nothing once
+#     the plugin is stopping (v4.3.5 rule). A device with no such state yet
+#     (disabled since before 4.5.0) is left alone until it is started.
 #   * wsConnected, cloudConnected and mqttConnected are the SHELLY'S OWN
 #     outbound links, copied from Shelly.GetStatus by the detail sweep. Ids
 #     kept; their labels now say so (DYNAMIC_STATE_LABELS).
@@ -2266,10 +2269,11 @@ class Plugin(indigo.PluginBase):
         if unconfirmed is not None:
             unconfirmed.discard(dev.id)
         # v4.5.0: a stopped device has no live connection, whatever the socket
-        # is doing (a second channel may still hold it open). Not while the
-        # plugin itself stops: Indigo may be closing its connection to us
-        # (v4.3.5), so _sync_live_state writes nothing then and the last value
-        # stays until the next start seeds False.
+        # is doing (a second channel may still hold it open). This is also what
+        # runs for every device when the plugin itself stops or is disabled, so
+        # no device goes on reading "connected" while the plugin is not running.
+        # Indigo makes this call before shutdown(), over a connection it is
+        # still using, and the write is guarded: it cannot raise.
         self._links_checked = 0.0              # close a link nobody needs on the next tick
         self._sync_live_state(dev, stopped=True)
 
@@ -5119,14 +5123,29 @@ class Plugin(indigo.PluginBase):
         """Bring one device's liveConnection into line with its link. Returns
         True when it wrote. A type that cannot hold a link has no such state
         and is never written. clearErrorState=False: a device shown in error
-        (a failed command, say) must not be cleared by a link coming up."""
-        if _is_stopping(self) or dev.deviceTypeId not in LINK_COMPONENTS:
+        (a failed command, say) must not be cleared by a link coming up.
+
+        `stopped` is deviceStopComm: it writes False even while the plugin
+        stops, because Indigo makes that call itself, over a connection it is
+        still using, before shutdown() (plugin_base._pre_shutdown). Every other
+        caller writes nothing once the plugin is stopping (v4.3.5).
+
+        A device with no liveConnection state at all is written only when it is
+        enabled and configured, i.e. deviceStartComm has refreshed its state
+        list. One that was disabled before 4.5.0 has never been started since,
+        and a write to a state it does not have would be an Error in the Event
+        Log on every tick."""
+        if dev.deviceTypeId not in LINK_COMPONENTS:
+            return False
+        if _is_stopping(self) and not stopped:
             return False
         try:
             with self._live_lock:
                 wanted = False if stopped else self._live_wanted(dev, now)
                 shown = dev.states.get(LIVE_STATE)     # None on a device that pre-dates it
                 if isinstance(shown, bool) and shown == wanted:
+                    return False
+                if shown is None and (stopped or not (dev.enabled and dev.configured)):
                     return False
                 dev.updateStateOnServer(LIVE_STATE, wanted, uiValue=LIVE_UI[wanted],
                                         clearErrorState=False)

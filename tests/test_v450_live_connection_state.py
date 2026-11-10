@@ -198,17 +198,73 @@ def test_stopping_a_device_writes_false(plugin_mod, monkeypatch):
     assert host._links_checked == 0.0, "the link is reviewed on the next tick"
 
 
-def test_nothing_is_written_while_the_plugin_stops(plugin_mod, monkeypatch):
-    """v4.3.5: Indigo may already be closing its connection to the plugin."""
+def test_the_tick_writes_nothing_while_the_plugin_stops(plugin_mod, monkeypatch):
+    """v4.3.5: a tick or a link frame that lands while the plugin stops must
+    not call indigo.* -- Indigo may already be closing its connection."""
     plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
     host = _host(plugin_mod, [plug], monkeypatch)
     host._stopping = True
-    host.deviceStopComm(plug)
     host._links[IP].connected = False
     host._sync_live_states(1001.0)
     assert host._sync_live_state(plug, 1001.0) is False
-    assert host._sync_live_state(plug, stopped=True) is False
     assert plug.writes == []
+
+
+def test_the_sweep_does_not_even_list_devices_while_stopping(plugin_mod, monkeypatch):
+    host = _host(plugin_mod, [FakeDev(1, "NAS Plug")], monkeypatch)
+
+    def _no_iter(_filter=None):
+        raise AssertionError("indigo.devices was read while the plugin stops")
+    plugin_mod.indigo.devices.iter = _no_iter
+    host._stopping = True
+    host._sync_live_states(1001.0)
+
+
+def test_a_plugin_stop_leaves_no_device_reading_connected(plugin_mod, monkeypatch):
+    """Indigo stops the thread, THEN calls deviceStopComm for every device over
+    a connection it is still using (plugin_base._pre_shutdown), THEN shutdown().
+    So the stop is where False is written: a plugin that is stopped or disabled
+    must not leave its devices saying "connected" until it next starts."""
+    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    host = _host(plugin_mod, [plug], monkeypatch)
+    host._links[IP].last_msg = time.time()
+    host._stopping = True                                         # stop_concurrent_thread ran
+    host.deviceStopComm(plug)
+    assert _live_writes(plug) == [("liveConnection", False,
+                                   {"uiValue": "not connected", "clearErrorState": False})]
+
+
+def test_a_failed_write_at_stop_cannot_raise(plugin_mod, monkeypatch):
+    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+
+    def _boom(*a, **k):
+        raise RuntimeError("CClientMgr not created")
+    plug.updateStateOnServer = _boom
+    host = _host(plugin_mod, [plug], monkeypatch)
+    host._stopping = True
+    host.deviceStopComm(plug)                                     # must not raise
+
+
+# ── a device that has never been given the state ─────────────────────────────
+
+def test_a_disabled_device_without_the_state_is_left_alone(plugin_mod, monkeypatch):
+    """A device that was disabled before 4.5.0 has never been started since, so
+    its state list was never refreshed and it has no liveConnection. Writing a
+    state a device does not have is an Error line in the Event Log -- and the
+    tick would write it every ten seconds."""
+    spare = FakeDev(1, "Spare", states={"deviceOnline": False}, enabled=False)
+    host = _host(plugin_mod, [spare], monkeypatch)
+    for tick in range(3):
+        host._sync_live_states(1001.0 + tick)
+    host.deviceStopComm(spare)
+    assert spare.writes == []
+
+
+def test_an_enabled_device_whose_seed_failed_is_put_right_by_the_tick(plugin_mod, monkeypatch):
+    plug = FakeDev(1, "NAS Plug", states={})                      # started, seed write lost
+    host = _host(plugin_mod, [plug], monkeypatch)
+    host._sync_live_states(1001.0)
+    assert plug.states["liveConnection"] is True
 
 
 def test_every_tick_brings_the_states_into_line(plugin_mod):
