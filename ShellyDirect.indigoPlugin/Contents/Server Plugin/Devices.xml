@@ -208,6 +208,13 @@
 				<TriggerLabel>Last Switched By</TriggerLabel>
 				<ControlPageLabel>Switched By</ControlPageLabel>
 			</State>
+			<!-- v4.5.0: Indigo's own websocket to this Shelly. Not wsConnected,
+			     which is the Shelly's outbound websocket to a server of its own. -->
+			<State id="liveConnection">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
+				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
+			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>
 				<TriggerLabel>Device Online</TriggerLabel>
@@ -301,6 +308,13 @@
 				<ValueType>Float</ValueType>
 				<TriggerLabel>Analog Input 1 (V)</TriggerLabel>
 				<ControlPageLabel>Analog 1</ControlPageLabel>
+			</State>
+			<!-- v4.5.0: Indigo's own websocket to this Shelly. Not wsConnected,
+			     which is the Shelly's outbound websocket to a server of its own. -->
+			<State id="liveConnection">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
+				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
 			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>
@@ -408,6 +422,13 @@
 				<TriggerLabel>Obstruction Detected</TriggerLabel>
 				<ControlPageLabel>Obstructed</ControlPageLabel>
 			</State>
+			<!-- v4.5.0: Indigo's own websocket to this Shelly. Not wsConnected,
+			     which is the Shelly's outbound websocket to a server of its own. -->
+			<State id="liveConnection">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
+				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
+			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>
 				<TriggerLabel>Device Online</TriggerLabel>
@@ -500,6 +521,13 @@
 				<ValueType>Float</ValueType>
 				<TriggerLabel>Power (W)</TriggerLabel>
 				<ControlPageLabel>Power</ControlPageLabel>
+			</State>
+			<!-- v4.5.0: Indigo's own websocket to this Shelly. Not wsConnected,
+			     which is the Shelly's outbound websocket to a server of its own. -->
+			<State id="liveConnection">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
+				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
 			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>
@@ -651,6 +679,13 @@
 				<ValueType>Boolean</ValueType>
 				<TriggerLabel>Input 3 State</TriggerLabel>
 				<ControlPageLabel>Input 3</ControlPageLabel>
+			</State>
+			<!-- v4.5.0: Indigo's own websocket to this Shelly. Not wsConnected,
+			     which is the Shelly's outbound websocket to a server of its own. -->
+			<State id="liveConnection">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
+				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
 			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>
@@ -884,6 +919,13 @@
 				<ControlPageLabel>Month kWh</ControlPageLabel>
 			</State>
 
+			<!-- v4.5.0: Indigo's own websocket to this Shelly. Not wsConnected,
+			     which is the Shelly's outbound websocket to a server of its own. -->
+			<State id="liveConnection">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
+				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
+			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>
 				<TriggerLabel>Device Online</TriggerLabel>
@@ -1095,6 +1137,13 @@
 				<ValueType>Float</ValueType>
 				<TriggerLabel>Power (W)</TriggerLabel>
 				<ControlPageLabel>Power</ControlPageLabel>
+			</State>
+			<!-- v4.5.0: Indigo's own websocket to this Shelly. Not wsConnected,
+			     which is the Shelly's outbound websocket to a server of its own. -->
+			<State id="liveConnection">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
+				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
 			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>

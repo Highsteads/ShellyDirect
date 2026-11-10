@@ -9,6 +9,24 @@ Each Shelly you add becomes one Indigo device, or one for each output on a Shell
 
 Every device also has a **Device Online** state, which is true while the Shelly is answering and false once it has stopped.
 
+## Live Connection to Indigo
+
+Every mains Shelly device — relays and plugs, the Uni, covers, dimmers, the RGBW, the i4 and energy meters — has a **Live Connection to Indigo** state, called `liveConnection` in scripts. It is true while the plugin's [live connection](live-connection.md) to that Shelly is up, and false when it is not. In the device's state list it reads **connected** or **not connected**.
+
+| The device is | Live Connection to Indigo |
+|---|---|
+| A mains Shelly with the connection up | True |
+| A mains Shelly that is off the network, or whose connection has dropped | False, until the plugin has reconnected |
+| One output of a Shelly with several | The same as its other outputs: they share one connection |
+| Disabled in Indigo | False |
+| Any mains Shelly while **Live Connection to Each Shelly** is unticked, or while a Shelly username and password are set | False, because the plugin does not use the connection then |
+| An H&T, Smoke or Flood sensor | Does not have the state. Battery sensors sleep and never hold a connection |
+| A BLU button or BLU sensor | Does not have the state. It reaches Indigo through another Shelly, and that Shelly's own device shows the connection |
+
+The state follows the connection within about ten seconds. A connection that drops and comes straight back is not recorded. It starts false each time the plugin starts, and it keeps its last value while the plugin itself is stopped.
+
+**Device Online** and **Live Connection to Indigo** are different things. A Shelly can be online, answering the plugin's checks, with no live connection. It is then read every 30 seconds or so instead of reporting each change as it happens.
+
 ## Which kind for which Shelly
 
 Discovery picks the kind for you. This table is for adding a Shelly by hand, or for checking what discovery chose.
@@ -172,6 +190,16 @@ These have their own page: [BLU buttons and sensors](blu-devices.md).
 ## Extra readings
 
 Each Shelly reports more than the states above — its Wi-Fi signal, which access point it is connected to, how long since it last restarted, whether a firmware update is waiting, and so on. The plugin adds these to the device as extra states the first time it sees them, so they are there for triggers and control pages without a plugin update. The **Detail Sweep** setting on each device says how often the slower ones are read.
+
+Three of these extra states are easy to misread. They describe links the **Shelly** makes outwards by itself, and say nothing about Indigo's connection to it:
+
+| State | What it means |
+|---|---|
+| `wsConnected` | The Shelly is connected to a websocket server you have told it to call, in its own **Outbound websocket** setting. This is false on almost every Shelly, because few people set one. It is **not** the plugin's live connection: Indigo calls the Shelly, and a Shelly does not report connections made to it. |
+| `cloudConnected` | The Shelly is connected to Shelly's cloud. False if you have switched the cloud off on the Shelly. |
+| `mqttConnected` | The Shelly is connected to an MQTT broker you have set on it. |
+
+To know whether Indigo is connected to a Shelly, use **Live Connection to Indigo**, above.
 
 ## Copying readings into variables
 

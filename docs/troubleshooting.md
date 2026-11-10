@@ -38,6 +38,16 @@ Neither the live connection nor the webhooks are reaching Indigo, so the change 
 - Run **Plugins → Shelly Direct → Reconfigure Webhooks (All Devices)**.
 - Choose **Show Plugin Info** and look at the **Live Connections** line. If it says none are up, check **Live Connection to Each Shelly** is ticked, and remember it is not used while **Shelly Username** and **Shelly Password** are set.
 
+## wsConnected says false on every Shelly
+
+That is correct, and nothing is wrong. `wsConnected` says whether the Shelly has connected outwards to a websocket server set in the Shelly's own settings, which few people use. It does not describe Indigo's connection to the Shelly. Look at the **Live Connection to Indigo** state on the device instead. `cloudConnected` and `mqttConnected` are the same kind of thing: the Shelly's own links to Shelly's cloud and to an MQTT broker.
+
+## Live Connection to Indigo says not connected
+
+- If every device says so, check **Live Connection to Each Shelly** is ticked in **Plugins → Shelly Direct → Configure**, and that **Shelly Username** and **Shelly Password** are blank. The connection is not used while they are set.
+- If one device says so, check its **Device Online** state. A Shelly that is switched off at the wall or has lost its Wi-Fi has no connection, and the plugin reconnects by itself when it comes back, within two minutes.
+- Just after the plugin starts, every device says not connected for a few seconds until its connection is up.
+
 ## The log says "Could not start webhook listener on port 8178"
 
 Something else on the Mac is already using that port. Choose another number, such as 8180, in **Webhook Listener Port**, click **Save**, and restart the plugin with **Plugins → Shelly Direct → Reload**. Your Shellys are pointed at the new number by themselves.

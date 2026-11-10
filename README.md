@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.4.1 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.5.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -15,6 +15,7 @@ This plugin lets [Indigo](https://www.indigodomo.com) control the newer Shelly d
 - **Switches, dims and colours** your Shellys from Indigo, a control page, a schedule or a trigger, the same as any other Indigo device, and drives blinds and shutters.
 - **Finds your Shellys for you.** One menu item scans your network and creates a device of the right kind for each Shelly, one per output on a Shelly with several.
 - **Shows each change the moment it happens,** because the plugin keeps a live connection open to every Shelly — a switch at the wall, a button press or a change in power.
+- **Says whether Indigo is connected to each Shelly,** in a state you can put on a control page or use in a trigger.
 - **Tells you who switched it** — Indigo, the button on the plug, the Shelly app, its own timer, or starting up after a power cut — and can run a trigger when anything other than Indigo switches it.
 - **Counts the energy each plug uses,** today and this month, keeps 30 days of history, and can warn you when a plug draws more than you expect.
 - **Shows the electricity price on your plugs' LED rings** — green at the cheap rate, amber at the standard rate, red at the peak rate.
@@ -54,6 +55,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.5.0** — Each device now says whether Indigo is connected to it. Every mains Shelly device has a new **Live Connection to Indigo** state (`liveConnection`), true while the plugin's live connection to that Shelly is up. The older `wsConnected`, `cloudConnected` and `mqttConnected` states are the Shelly's own outward links (to a websocket server, Shelly's cloud and an MQTT broker), never Indigo's connection, and their labels now say so. **Show Plugin Info** names any device without a live connection, and **Device Health Summary** has a **Live** column.
 
 **v4.4.1** — A scan no longer adds a Shelly twice. If you ran **Create Indigo Devices...** while a scan was still running, the scan could add the same Shelly again. It now checks Indigo again for each Shelly first.
 

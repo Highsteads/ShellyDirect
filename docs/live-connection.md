@@ -37,6 +37,10 @@ Untick **Live Connection to Each Shelly** in **Plugins → Shelly Direct → Con
 
 ## Checking it is working
 
-**Plugins → Shelly Direct → Show Plugin Info** writes a **Live Connections** line to the Event Log, such as `18 of 18 Shellys`.
+Each mains Shelly device has a **Live Connection to Indigo** state (`liveConnection`), which reads **connected** while its connection is up and **not connected** when it is not. It follows the connection within about ten seconds. You can put it on a control page, or run a trigger when it becomes false. [Your devices](devices.md#live-connection-to-indigo) says what it shows in each case.
+
+**Plugins → Shelly Direct → Show Plugin Info** writes a **Live Connections** line to the Event Log, such as `18 of 18 Shellys`, and under it a **No Live Connection** line naming any device whose connection is down. **Device Health Summary** shows the same thing in its **Live** column.
+
+Do not use the `wsConnected` state for this. It says whether the Shelly has connected outwards to a websocket server of its own, and reads false on a Shelly that Indigo is connected to.
 
 The connection needs a small extra that Indigo installs along with the plugin. If it is missing, the Event Log says so once and the plugin carries on checking as before. Restarting the plugin once Indigo has finished installing it brings the connection up.

@@ -9,8 +9,6 @@
 
 from __future__ import annotations
 
-import threading
-
 from test_v440_discovered_devices import FakeDev, _Logger, fake_rget, world  # noqa: F401
 
 

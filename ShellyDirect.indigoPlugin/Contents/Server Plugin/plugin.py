@@ -3,9 +3,25 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1)
-# Date:        06-11-2026
-# Version:     4.4.1
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0)
+# Date:        10-11-2026
+# Version:     4.5.0
+#
+# v4.5.0 (10-11-2026): the device says whether Indigo's own link to it is up.
+#   * New Boolean state liveConnection ("Live Connection to Indigo") on the seven
+#     LINK_COMPONENTS types. One owner: ShellyLink.live(). _sync_live_state
+#     compares the state with the link and writes only when they differ
+#     (clearErrorState=False), from the plugin's own thread on every tick;
+#     the link threads write nothing. deviceStartComm seeds it (False at
+#     plugin start, before any link exists), deviceStopComm writes False,
+#     nothing is written once the plugin is stopping (v4.3.5 rule).
+#   * wsConnected, cloudConnected and mqttConnected are the SHELLY'S OWN
+#     outbound links, copied from Shelly.GetStatus by the detail sweep. Ids
+#     kept; their labels now say so (DYNAMIC_STATE_LABELS).
+#   * Show Plugin Info names devices with no live connection; Device Health
+#     Summary gains a Live column. Both read the links, as the state does.
+#   * A device starting or stopping reviews the links on the next tick
+#     instead of within a minute.
 #
 # v4.4.1 (06-11-2026): a Scan no longer duplicates a device made while it ran.
 #   * Discover Shelly Devices took its list of existing MACs and addresses when
@@ -998,6 +1014,16 @@ def join_names(names):
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
+def short_name_list(names, limit=4):
+    """join_names, cut to `limit` names: 'a, b, c, d and four more'."""
+    names = [str(n) for n in names]
+    if len(names) <= limit:
+        return join_names(names)
+    rest = len(names) - limit
+    word = _NUMBER_WORDS[rest] if rest < len(_NUMBER_WORDS) else str(rest)
+    return ", ".join(names[:limit]) + f" and {word} more"
+
+
 # ---------------------------------------------------------------------------
 # Who switched it (v3.20.0)
 #
@@ -1204,6 +1230,31 @@ LINK_COMPONENTS = {
     "shellyI4":     ("input:0", "input:1", "input:2", "input:3"),
     "shellyEM":     ("em:{chan}", "em1:{chan}", "emdata:{chan}", "em1data:{chan}"),
 }
+
+# v4.5.0: the device state that says whether INDIGO'S link to the Shelly is up.
+# One owner: it is only ever written from ShellyLink.live(), by
+# Plugin._sync_live_state. Declared in Devices.xml for the LINK_COMPONENTS types
+# and no others (tests/test_v450_live_connection_state.py holds the two together).
+LIVE_STATE = "liveConnection"
+LIVE_UI    = {True: "connected", False: "not connected"}
+
+# The detail sweep copies cloud / mqtt / ws `.connected` from Shelly.GetStatus.
+# Those are the SHELLY'S OWN outbound links (to Shelly's cloud, to an MQTT
+# broker, to a websocket server it was told to dial), not Indigo's link to it:
+# wsConnected reads False on a plug Indigo holds a live websocket to, because
+# Indigo dials the plug and a Shelly does not report inbound connections. The
+# state ids stay (other people's triggers may use them); the labels say so.
+DYNAMIC_STATE_LABELS = {
+    "wsConnected":    "Shelly's Own Outbound Websocket Connected (not Indigo's link)",
+    "cloudConnected": "Shelly's Own Link to Shelly Cloud Connected",
+    "mqttConnected":  "Shelly's Own Link to an MQTT Broker Connected",
+}
+
+
+def dynamic_state_label(key):
+    """The label shown for a dynamic state in triggers and control pages."""
+    return DYNAMIC_STATE_LABELS.get(key) or (key[:1].upper() + key[1:])
+
 
 _PRESS_WORDS = {"single_push": "single", "double_push": "double",
                 "long_push": "long", "triple_push": "triple"}
@@ -2000,6 +2051,7 @@ class Plugin(indigo.PluginBase):
         self._stopping         = False   # v4.3.5: True once Indigo starts stopping us
         self._unconfirmed      = set()   # v4.3.6: started, no successful read yet
         self._links_checked    = 0.0
+        self._live_lock        = threading.Lock()   # v4.5.0: one liveConnection write at a time
         self._link_status      = {}   # {dev_id: merged component status}
         self._link_dirty       = {}   # {dev_id: ts of the first unapplied delta}
         self._link_applied     = {}   # {dev_id: ts of the last pushed write}
@@ -2171,6 +2223,16 @@ class Plugin(indigo.PluginBase):
         # the wall as online, only for the next poll to take it back, told
         # anything reading the state something false. The first poll decides.
         self._keep_churn_out_of_sql_logger(dev)
+        # v4.5.0: liveConnection must not keep a True left by the last run. At
+        # plugin start no link exists yet, so this writes False (once, and only
+        # if the state is not False already); the tick writes True when the link
+        # is really up. The device is fetched again because the state list was
+        # refreshed above and `dev` may pre-date the new state.
+        self._links_checked = 0.0              # start or review links on the next tick
+        try:
+            self._sync_live_state(indigo.devices[dev.id])
+        except Exception as exc:
+            self.logger.debug(f"[{dev.name}] {LIVE_STATE} not seeded: {exc}")
         # v3.14: the initial poll + webhook configure moved OFF the lifecycle
         # thread — with several offline devices, plugin startup used to stall
         # for (devices x timeout) seconds doing serial blocking network I/O.
@@ -2203,6 +2265,13 @@ class Plugin(indigo.PluginBase):
         unconfirmed = getattr(self, "_unconfirmed", None)
         if unconfirmed is not None:
             unconfirmed.discard(dev.id)
+        # v4.5.0: a stopped device has no live connection, whatever the socket
+        # is doing (a second channel may still hold it open). Not while the
+        # plugin itself stops: Indigo may be closing its connection to us
+        # (v4.3.5), so _sync_live_state writes nothing then and the last value
+        # stays until the next start seeds False.
+        self._links_checked = 0.0              # close a link nobody needs on the next tick
+        self._sync_live_state(dev, stopped=True)
 
     # Props whose change means the device must be restarted (re-polled at the
     # new address, webhooks re-pointed). Everything else the plugin writes into
@@ -2670,6 +2739,7 @@ class Plugin(indigo.PluginBase):
                     self._links_checked = now
                     self._manage_links()
                 self._apply_link_updates(now)
+                self._sync_live_states(now)
                 if (now - self._price_checked) >= 60:
                     self._price_checked = now
                     threading.Thread(target=self._update_price_light, daemon=True).start()
@@ -2833,11 +2903,12 @@ class Plugin(indigo.PluginBase):
 
     def _menu_health_summary_body(self, values_dict=None, type_id=""):
         """Log a formatted table showing status of every managed device."""
-        log("-" * 100)
+        log("-" * 106)
         log(
-            f"{'Device':<30} {'IP':<18} {'Type':<18} {'Online':<8} {'Firmware':<12} {'Last Seen'}"
+            f"{'Device':<30} {'IP':<18} {'Type':<18} {'Online':<8} {'Live':<5} "
+            f"{'Firmware':<12} {'Last Seen'}"
         )
-        log("-" * 100)
+        log("-" * 106)
         now    = time.time()
         seen_n = 0
         for dev in sorted(indigo.devices.iter("self"), key=lambda d: d.name):
@@ -2866,12 +2937,19 @@ class Plugin(indigo.PluginBase):
                     fw = "unreachable"
 
             status = "Yes" if online else "OFFLINE"
+            # v4.5.0: Indigo's own connection to the Shelly, from the link
+            # itself; "-" for a type that never holds one.
+            if dev.deviceTypeId not in LINK_COMPONENTS:
+                live = "-"
+            else:
+                live = "Yes" if self._live_wanted(dev, now) else "No"
             log(
-                f"{dev.name:<30} {ip:<18} {dev.deviceTypeId:<18} {status:<8} {fw:<12} {age}"
+                f"{dev.name:<30} {ip:<18} {dev.deviceTypeId:<18} {status:<8} {live:<5} "
+                f"{fw:<12} {age}"
             )
             seen_n += 1
 
-        log("-" * 100)
+        log("-" * 106)
         log(f"Total: {seen_n} device(s)")
         return True
 
@@ -5012,6 +5090,10 @@ class Plugin(indigo.PluginBase):
         return warned
 
     def _link_up(self, ip):
+        """Called on the link's own thread. liveConnection is NOT written here:
+        _sync_live_states writes it from the plugin's thread on the next tick,
+        so one thread owns the state and a drop that mends itself inside a tick
+        costs SQL Logger nothing."""
         self.logger.debug(f"live link to {ip} is up")
 
     def _link_down(self, ip):
@@ -5021,6 +5103,54 @@ class Plugin(indigo.PluginBase):
     def _link_live_for(self, dev, now=None):
         link = self._links.get(dev.pluginProps.get("ip_address", "").strip())
         return bool(link and link.live(now))
+
+    # -- liveConnection (v4.5.0) ---------------------------------------------
+    # The fact has one owner, ShellyLink.live(). Nothing below keeps a copy:
+    # the device state is compared with the link and written only when the two
+    # differ, so they cannot drift and a steady link writes nothing.
+
+    def _live_wanted(self, dev, now=None):
+        """What liveConnection should read for this device right now."""
+        return bool(dev.enabled and dev.configured
+                    and dev.deviceTypeId in LINK_COMPONENTS
+                    and self._link_live_for(dev, now))
+
+    def _sync_live_state(self, dev, now=None, stopped=False):
+        """Bring one device's liveConnection into line with its link. Returns
+        True when it wrote. A type that cannot hold a link has no such state
+        and is never written. clearErrorState=False: a device shown in error
+        (a failed command, say) must not be cleared by a link coming up."""
+        if _is_stopping(self) or dev.deviceTypeId not in LINK_COMPONENTS:
+            return False
+        try:
+            with self._live_lock:
+                wanted = False if stopped else self._live_wanted(dev, now)
+                shown = dev.states.get(LIVE_STATE)     # None on a device that pre-dates it
+                if isinstance(shown, bool) and shown == wanted:
+                    return False
+                dev.updateStateOnServer(LIVE_STATE, wanted, uiValue=LIVE_UI[wanted],
+                                        clearErrorState=False)
+                return True
+        except Exception as exc:
+            self.logger.debug(f"[{getattr(dev, 'name', '?')}] {LIVE_STATE} not written: {exc}")
+            return False
+
+    def _sync_live_states(self, now=None):
+        """Every tick, on the plugin's own thread: each link-capable device,
+        disabled ones included (a disabled device reads not connected)."""
+        if _is_stopping(self):
+            return
+        for dev in indigo.devices.iter("self"):
+            self._sync_live_state(dev, now)
+
+    def _live_report(self, now=None):
+        """(connected, not connected) names of the enabled devices that can
+        hold a link -- the same answer the liveConnection state is written from."""
+        up, down = [], []
+        for dev in indigo.devices.iter("self"):
+            if dev.deviceTypeId in LINK_COMPONENTS and dev.enabled and dev.configured:
+                (up if self._live_wanted(dev, now) else down).append(dev.name)
+        return sorted(up), sorted(down)
 
     def _link_identity_ok(self, ip, msg, devs):
         """The device on the other end must be the one we think is there."""
@@ -6247,7 +6377,7 @@ class Plugin(indigo.PluginBase):
         for key, code in parse_seen_keys(seen_csv, self._is_valid_state_id).items():
             if key in existing:
                 continue
-            label = key[:1].upper() + key[1:]
+            label = dynamic_state_label(key)       # v4.5.0
             if code is None:
                 # Recorded before v3.19.0 without a type: those states all
                 # hold a value by now, so the current value is a safe guide.
@@ -7669,7 +7799,9 @@ class Plugin(indigo.PluginBase):
         showPluginInfo and Test Shelly Connection (estate convention)."""
         devs    = [d for d in indigo.devices.iter("self")]
         online  = sum(1 for d in devs if d.states.get("deviceOnline", False))
-        return [
+        # v4.5.0: named from the links themselves, as liveConnection is.
+        missing = self._live_report()[1] if self._links else []
+        extras = [
             ("Webhook Port:",      str(self.webhook_port)),
             ("Webhook Listener:",  "running" if getattr(self, "webhook_server", None) else "NOT RUNNING"),
             ("Indigo Server IP:",  self.server_ip or "(not configured)"),
@@ -7680,10 +7812,13 @@ class Plugin(indigo.PluginBase):
             ("Live Connections:",  (f"{sum(1 for lk in self._links.values() if lk.live())} of "
                                     f"{len(self._links)} Shellys" if self._links
                                     else ("off" if not self.live_connection else "none yet"))),
+            ("No Live Connection:", short_name_list(missing)),
             ("Auth Enabled:",      "Yes" if self.shelly_user else "No"),
             ("Firmware Notify:",   "Yes" if self.firmware_notify else "No"),
             ("Timestamps in Log:", "ON" if self.timestamp_enabled else "OFF"),
         ]
+        return [(label, value) for label, value in extras
+                if label != "No Live Connection:" or missing]
 
     def showPluginInfo(self, valuesDict=None, typeId=None):
         extras = self._banner_extras()
