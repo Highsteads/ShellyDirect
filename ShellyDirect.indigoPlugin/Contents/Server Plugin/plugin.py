@@ -4,8 +4,14 @@
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
 # Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0)
-# Date:        10-11-2026
-# Version:     4.5.0
+# Date:        25-11-2026
+# Version:     4.5.1
+#
+# v4.5.1 (25-11-2026): deleting a device removes its energy history at once.
+#   deviceDeleted calls _forget_energy, which drops the device's entry from
+#   energy_data and saves the file. Until now the entry stayed, in memory and
+#   on disk, until the next plugin start (_prune_energy_data).
+#   tests/test_v451_forget_energy.py.
 #
 # v4.5.0 (10-11-2026): the device says whether Indigo's own link to it is up.
 #   * New Boolean state liveConnection ("Live Connection to Indigo") on the seven
@@ -6545,6 +6551,27 @@ class Plugin(indigo.PluginBase):
             self._save_energy_data()
             log(f"Energy history: removed {len(orphans)} entries for deleted devices")
         return orphans
+
+    def _forget_energy(self, dev_id):
+        """Drop one device's energy baselines and history, and save.
+
+        Returns True when there was an entry. Called when a device is deleted
+        (v4.5.1): until then the entry stayed in memory and in the file until
+        the next plugin start, when _prune_energy_data removed it.
+        """
+        with self._energy_lock:
+            had = self.energy_data.pop(str(dev_id), None) is not None
+        if had:
+            self._save_energy_data()
+        return had
+
+    def deviceDeleted(self, dev):
+        super().deviceDeleted(dev)
+        try:
+            if dev.pluginId == self.pluginId and self._forget_energy(dev.id):
+                log(f"{dev.name}: device deleted, so its energy history was removed")
+        except Exception as exc:
+            self.logger.warning(f"{dev.name}: could not remove its energy history: {exc}")
 
     def _save_energy_data(self):
         """Replace energy_data.json atomically.

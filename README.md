@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.5.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.5.1 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -55,6 +55,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.5.1** — Deleting a Shelly device from Indigo now removes its stored energy history straight away. Before, it stayed in the plugin's energy file until the plugin was next restarted.
 
 **v4.5.0** — Each device now says whether Indigo is connected to it. Every mains Shelly device has a new **Live Connection to Indigo** state (`liveConnection`), true while the plugin's live connection to that Shelly is up. The older `wsConnected`, `cloudConnected` and `mqttConnected` states are the Shelly's own outward links (to a websocket server, Shelly's cloud and an MQTT broker), never Indigo's connection, and their labels now say so. **Show Plugin Info** names any device without a live connection, and **Device Health Summary** has a **Live** column.
 

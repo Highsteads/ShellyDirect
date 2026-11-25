@@ -7,6 +7,10 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.1 — 25 November 2026
+
+Deleting a Shelly device from Indigo now removes its stored energy history straight away. Before, it stayed in the plugin's energy file until the plugin was next restarted.
+
 ## 4.5.0 — 10 November 2026
 
 **Each device now says whether Indigo is connected to it.**
