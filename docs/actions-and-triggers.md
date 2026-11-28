@@ -54,5 +54,6 @@ A few notes:
 - **Device Went Offline** does not run for a relay with **Suppress Offline Alerts** ticked.
 - **Several Devices Offline Together** runs once for the group. **Device Went Offline** still runs for each of them.
 - The relay's **Last Switched By** state says what switched it, if your trigger's actions need to know.
+- A relay that turns itself off on a timer counts as switched outside Indigo, even when Indigo switched it on. That includes the switch-off at the end of **On For Seconds** and of **Turn Off After**.
 
 For example, if someone switches the garage lights on at the wall, **Switched Outside Indigo** could have Indigo switch them off again after half an hour.

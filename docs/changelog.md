@@ -7,6 +7,10 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.2 — 28 November 2026
+
+A relay that its own timer switches off is now reported as switched by **the device's own timer**. Before, if Indigo had switched it on, **Last Switched By** went on saying Indigo and **Switched Outside Indigo** did not fire. The same now applies when **On For Seconds** runs out. The three timer readings (**Timer Duration**, **Timer Started At** and **Timer Type**) also go back to zero and blank once a timer has finished; before, they kept the last timer's values.
+
 ## 4.5.1 — 25 November 2026
 
 Deleting a Shelly device from Indigo now removes its stored energy history straight away. Before, it stayed in the plugin's energy file until the plugin was next restarted.

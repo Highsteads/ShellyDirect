@@ -3,9 +3,22 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0)
-# Date:        25-11-2026
-# Version:     4.5.1
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2)
+# Date:        28-11-2026
+# Version:     4.5.2
+#
+# v4.5.2 (28-11-2026): two faults found while testing firmware 2.2.0.
+#   * A relay switched off by its own timer was put down to Indigo. The Shelly
+#     keeps the tag of the last command, so after an Indigo On the timer's Off
+#     arrives as source "timer", tag "indigo". switch_source_label now believes
+#     a source that names the device itself (or the Shelly app) before the tag,
+#     so lastChangedBy reads "the device's own timer" and Switched Outside
+#     Indigo fires. That includes the Off that ends On For Seconds.
+#   * timerDuration, timerStartedAt and timerType kept the last timer's values.
+#     The Shelly sends them as null when a timer ends and leaves them out of a
+#     poll; ended_timer_clears writes 0, 0 and "" from _apply_relay_status when
+#     a message that reports the switch carries no running timer.
+#   tests/test_v452_timer_faults.py (17).
 #
 # v4.5.1 (25-11-2026): deleting a device removes its energy history at once.
 #   deviceDeleted calls _forget_energy, which drops the device's entry from
@@ -1062,14 +1075,41 @@ def switch_source_label(source, tag=""):
     """Who changed a switch, in words. An unknown source is shown in quotes
     rather than dropped, so a new one surfaces instead of vanishing."""
     src = str(source or "").strip()
+    key = src.lower()
+    # v4.5.2: the Shelly keeps the tag of the last command, so a relay that
+    # Indigo turned on and its own timer turned off still carries "indigo".
+    # A source that names the device itself (or the Shelly app) is believed
+    # before the tag (measured 28-11-2026 on a Plus Plug UK, firmware 2.2.0).
+    if key in _SOURCE_LABELS:
+        return _SOURCE_LABELS[key]
     if str(tag or "") == COMMAND_TAG:
         return "Indigo"
     if not src:
         return ""
-    key = src.lower()
     if key in ("http_in", "ws_in", "http", "rpc", "mqtt", "udp"):
         return "another app on the network"
-    return _SOURCE_LABELS.get(key, f'"{src}"')
+    return f'"{src}"'
+
+
+# v4.5.2: what the three timer states read once the timer is over. The Shelly
+# reports timer_started_at, timer_duration and timer_type only while a timer
+# runs; when it ends they arrive as null (live link) or are left out (poll),
+# and neither was ever written, so the states kept the last timer's values.
+TIMER_STATE_CLEARS = {"timerDuration": 0, "timerStartedAt": 0, "timerType": ""}
+
+
+def ended_timer_clears(data, states):
+    """State writes that clear a finished timer, or [] when there is nothing
+    to clear. Only a message that reports the switch itself ('output') can
+    say no timer is running; a power-only push says nothing either way. A
+    device that never ran a timer has no such states and gains none."""
+    if not isinstance(data, dict) or "output" not in data:
+        return []
+    if data.get("timer_started_at") is not None:
+        return []
+    return [{"key": key, "value": blank}
+            for key, blank in TIMER_STATE_CLEARS.items()
+            if key in states and states[key] not in (blank, None, "")]
 
 
 # ---------------------------------------------------------------------------
@@ -5415,6 +5455,7 @@ class Plugin(indigo.PluginBase):
             except Exception:
                 pass
 
+        kv += ended_timer_clears(data, dev.states)    # v4.5.2
         dev.updateStatesOnServer(kv)
         self._mirror_states(dev, mirror)
         self._capture_unhandled_fields(dev, data)
