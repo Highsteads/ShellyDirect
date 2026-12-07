@@ -23,9 +23,9 @@ The daily firmware notice is recorded as sent only once the push has gone, so a 
 
 A command to a Shelly that already shows as offline is tried once, not twice. Before, every command to an unreachable Shelly held Indigo for about seven seconds while it was sent, waited for and sent again. Now it gives up after one try, about three seconds, and says so. A Shelly that shows as online is treated as before.
 
-**Turn Off After** left blank now means "leave the Shelly's own timer alone". With **Manage switch settings** ticked, a blank field used to be written to the Shelly as "no timer", which would have cleared the pulse timer of a relay that works a garage door or a gate. A blank field is now left out of what the plugin writes, and 0 still means never. The device dialog also refuses a value it cannot use (text, a negative number, a power limit under 1 W or over 10000 W, a current over 100 A, a timer over 10080 minutes), and a device that already holds such a value gets one warning and none of its settings written until the field is put right.
+**Turn Off After** left blank now means "leave the Shelly's own timer alone". With **Manage switch settings** ticked, a blank field used to be written to the Shelly as "no timer", which would have cleared the pulse timer of a relay that works a garage door or a gate. A blank field is now left out of what the plugin writes, and 0 still means never. The device dialog also refuses a value it cannot use (text, a negative number, a power limit above 0 but under 1 W, or over 10000 W, a current over 100 A, a timer over 10080 minutes), and a device that already holds such a value gets one warning and none of its settings written until the field is put right.
 
-**Lock Off** is honoured everywhere. A dimmer's Turn Off, Set Brightness to 0 and On For Seconds are refused on a locked device, and a stored value of the text "false" no longer counts as locked.
+**Lock Off** is now read the same way everywhere it is checked, and a stored value of the text "false" no longer counts as locked.
 
 The dialogs for Set Position, Set Tilt, Set Brightness and the colour actions check what you type, and a field that holds a variable (`%%v:12345%%`) is filled in when the action runs. A cover, tilt, brightness or colour action on a device with no address now says so in the Event Log.
 
