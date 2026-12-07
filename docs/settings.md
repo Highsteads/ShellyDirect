@@ -30,7 +30,7 @@ Open these with **Plugins → Shelly Direct → Configure**. They apply to every
 
 If you run several of my plugins, you can keep the settings they share in one file instead of typing them into each plugin. The file is called `IndigoSecrets.py` and lives in `/Library/Application Support/Perceptive Automation/`.
 
-A blank copy, `IndigoSecrets_example.py`, comes inside the plugin. To use it:
+`IndigoSecrets_example.py` comes inside the plugin. It is a template that lists settings for several of my plugins, and this plugin reads only four of them: `INDIGO_SERVER_IP`, `SHELLY_DISCOVERY_SUBNETS`, `SHELLY_USERNAME` and `SHELLY_PASSWORD`. Ignore the rest. To use it:
 
 1. In the Finder, right-click `ShellyDirect.indigoPlugin` and choose **Show Package Contents**, then open **Contents → Server Plugin**.
 2. Copy `IndigoSecrets_example.py` to `/Library/Application Support/Perceptive Automation/` and rename it `IndigoSecrets.py`. If you already have an `IndigoSecrets.py` from another of my plugins, add the lines below to it instead.

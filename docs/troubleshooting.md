@@ -9,7 +9,7 @@ Each section starts with what you see, then what it means and what to do.
 
 ## A device shows Device Online false
 
-The Shelly has missed three checks in a row, or nothing has been heard from it for the **Offline Detection Threshold**.
+The Shelly has missed three checks in a row, or nothing has been heard from it for the **Offline Detection Threshold**. A Shelly that has not answered once since the plugin started goes offline on its first missed check, so a plug switched off at the wall shows False at once after a restart.
 
 - Check it has power, and that the Shelly app can see it.
 - Choose **Plugins → Shelly Direct → Show mDNS Discovered Shellys**. If the list says the device's stored address is out of date, the plugin moves the device to the new address by itself. **Discover Shelly Devices** does it at once.

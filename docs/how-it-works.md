@@ -66,7 +66,7 @@ For a dimmer, a cover or a colour command there is no read-back. The Event Log s
 
 ## When a Shelly stops answering
 
-A mains Shelly is marked offline, with **Device Online** false, when it misses three checks in a row, or when nothing at all has been heard from it for the **Offline Detection Threshold**, ten minutes to start with. It then runs the **Device Went Offline** trigger.
+A mains Shelly is marked offline, with **Device Online** false, when it misses three checks in a row, or when nothing at all has been heard from it for the **Offline Detection Threshold**, ten minutes to start with. The exception is a Shelly that has not answered once since the plugin started. It is marked offline on its first missed check, so that readings from before the restart do not look current. It then runs the **Device Went Offline** trigger.
 
 A Shelly that is offline is checked every five minutes rather than at its usual pace, so a plug that is switched off at the wall does not hold up the others. As soon as it answers, it is back to normal.
 

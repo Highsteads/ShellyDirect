@@ -67,6 +67,7 @@ For a plug or relay that switches something on and off. You control it with Indi
 | **Device Temperature (C)** | How warm the Shelly itself is. |
 | **Add-on Probe Temperature (C)** | The reading from a temperature probe on a Shelly Plus Add-on, if you have ticked **Has Temperature Add-on**. |
 | **Last Switched By** | Who or what switched it last — see below. |
+| **TimerDuration**, **TimerStartedAt**, **TimerType** (state names `timerDuration`, `timerStartedAt`, `timerType`) | Only on an output that has run a timer. The plugin adds them the first time the Shelly reports a running timer, such as **Turn Off After** or **On For Seconds**. While the timer runs they hold its length, when it started and its kind. When the timer ends, the next report of the output clears them to 0, 0 and blank. A device that has never run a timer does not have them. |
 
 The power, voltage, current, energy and temperature readings only appear when **Has Power Monitoring (PM)** is ticked, which it should be for any Shelly that measures power.
 

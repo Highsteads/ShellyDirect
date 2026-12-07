@@ -33,7 +33,7 @@ Housekeeping only: nothing changes in how the plugin works. The long version his
 
 ## 4.5.2 — 28 November 2026
 
-A relay that its own timer switches off is now reported as switched by **the device's own timer**. Before, if Indigo had switched it on, **Last Switched By** went on saying Indigo and **Switched Outside Indigo** did not fire. The same now applies when **On For Seconds** runs out. The three timer readings (**Timer Duration**, **Timer Started At** and **Timer Type**) also go back to zero and blank once a timer has finished; before, they kept the last timer's values.
+A relay that its own timer switches off is now reported as switched by **the device's own timer**. Before, if Indigo had switched it on, **Last Switched By** went on saying Indigo and **Switched Outside Indigo** did not fire. The same now applies when **On For Seconds** runs out. The three timer readings (**TimerDuration**, **TimerStartedAt** and **TimerType**) also go back to zero and blank once a timer has finished; before, they kept the last timer's values.
 
 ## 4.5.1 — 25 November 2026
 
