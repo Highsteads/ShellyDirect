@@ -16,7 +16,7 @@ import struct
 
 import pytest
 
-MAC = "A085E3BD3928"
+MAC = "AABBCC000002"
 
 
 # ── A fake Shelly Modbus server, one socket ──────────────────────────────────
@@ -103,7 +103,7 @@ def test_request_bytes(plugin_mod):
 def test_reads_inputs_after_checking_the_mac(plugin_mod, swapped, held):
     sock = FakeModbusSocket(inputs={100: held, 110: not held}, swapped=swapped)
     connect, seen = _connector(sock)
-    got = plugin_mod.modbus_read_inputs("192.168.1.80", "a0:85:e3:bd:39:28", [1, 0],
+    got = plugin_mod.modbus_read_inputs("192.168.1.80", "aa:bb:cc:00:00:02", [1, 0],
                                         connect=connect)
     assert got == {0: held, 1: not held}
     assert seen["addr"] == ("192.168.1.80", 502)

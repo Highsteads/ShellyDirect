@@ -35,7 +35,7 @@ class FakeDev:
         self.id, self.name, self.deviceTypeId = dev_id, name, type_id
         self.enabled, self.configured = enabled, True
         self.pluginProps = {"ip_address": ip, "channel_id": chan,
-                            "mac_address": "CC7B5C8A5138"}
+                            "mac_address": "AABBCC000001"}
         self.states = dict(states or {})
         self.writes = []
         self.refreshed = 0

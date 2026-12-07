@@ -57,7 +57,7 @@ Open these by double-clicking a Shelly device in Indigo. Which of them you see d
 | **Channel** | Relay, dimmer | Which output of the Shelly this device controls. Use 0 for a Shelly with only one. |
 | **Has Power Monitoring (PM)** | Relay, dimmer | Tick it for a Shelly that measures power, such as a plug or a 1PM. Untick it for one that does not, such as a Shelly 1. |
 | **Has Temperature Add-on** | Relay | Tick it if a Shelly Plus Add-on with a temperature probe is fitted, and the probe's reading appears on the device. |
-| **Lock Off (power monitor only)** | Relay | Refuses any command to turn it off. Turn On still works. |
+| **Lock Off (power monitor only)** | Relay | Refuses any command to turn it off, **Turn On For N Seconds** included, since that turns the relay off again. Turn On still works. |
 | **High Power Alert** and **Alert Threshold (W)** | Relay | Warns you and runs the High Power Alert trigger when the power goes above the threshold. See [Energy tracking](energy.md). |
 | **3-Phase Meter** | Energy meter | Tick it for a Pro 3EM or 3EM Gen 3. Leave it unticked for a single-phase Pro EM. |
 | **Mirror States to Variables** | Most devices | Copies the device's main readings into Indigo variables in the **ShellyDirect** folder. |

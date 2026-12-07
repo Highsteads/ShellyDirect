@@ -13,9 +13,9 @@ Every Shelly device that switches or dims answers Indigo's standard actions, whe
 - **Set Brightness**, **Brighten By** and **Dim By** on a dimmer or an RGBW.
 - **Send Status Request** on any device that can be asked, which reads it there and then rather than waiting for the next check.
 
-If the plugin cannot reach the Shelly, it tries once more a second later, and if that fails too, the Event Log says the command was not delivered.
+If the plugin cannot connect to the Shelly, it tries once more a second later, and if that fails too, the Event Log says the command failed. If the Shelly was reached but no reply came back, the command is not sent a second time, because it may already have arrived and a relay that pulses a door or a gate would act twice. [How it works](how-it-works.md) says what the plugin does instead.
 
-If **Lock Off** is ticked on a relay, Turn Off and a Toggle that would turn it off are refused, with a warning in the Event Log. Turn On still works. It is meant for anything that must stay on.
+If **Lock Off** is ticked on a relay, Turn Off and a Toggle that would turn it off are refused, with a warning in the Event Log. So is **Turn On For N Seconds**, because it turns the relay off again. Turn On still works. It is meant for anything that must stay on.
 
 ## The plugin's own actions
 
@@ -23,7 +23,7 @@ These are under **Device Actions → Advanced** when you add an action.
 
 | Action | For | What it does |
 |---|---|---|
-| **Turn On For N Seconds** | Relay | Turns the relay on and off again after the number of **Seconds** you set, 1 to start with. The Shelly does the timing, so it turns off on time even if Indigo is busy. One second suits most garage door openers. |
+| **Turn On For N Seconds** | Relay | Turns the relay on and off again after the number of **Seconds** you set, 1 to start with. Seconds must be a number above zero and can be a decimal such as 2.5. Anything else is refused, with an error in the Event Log, and nothing is sent. The Shelly does the timing, so it turns off on time even if Indigo is busy. One second suits most garage door openers. The pulse is never sent twice, and the action is refused on a relay with **Lock Off** ticked. |
 | **Open Cover**, **Close Cover**, **Stop Cover** | Cover | Drive the blind or shutter. |
 | **Go To Position** | Cover | Moves it to a **Position** from 0 (fully closed) to 100 (fully open). |
 | **Set Tilt Angle** | Cover | Sets the slats of a venetian blind, from 0 (closed) to 100 (open). |

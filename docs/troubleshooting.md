@@ -28,6 +28,17 @@ A different Shelly is answering at this device's address. Nothing from it is rec
 - If your router has moved the Shelly to a new address, the plugin looks for it and updates the device itself — give it a few minutes, or run **Discover Shelly Devices**.
 - If you have replaced the Shelly with a new one at the same address, the new one has a different MAC address, so the plugin will not take it as the old one until you tell it to. Choose **Plugins → Shelly Direct → Accept Replaced Shellys**. The device keeps its name, triggers, schedules and control pages, and takes on the new Shelly. The plugin checks first that the new Shelly is answering and that the old one has not simply moved to another address, and says in the Event Log what it did.
 
+## The log says "no reply came back" to a command
+
+The plugin reached the Shelly and sent the command, but no answer came back in time. That usually means a weak or busy Wi-Fi link. The Shelly may or may not have acted.
+
+The plugin never sends such a command a second time. If the first one did arrive, a relay that switches itself back, such as one that pulses a garage door or a gate, would act twice. It reads the relay once instead and says what it found:
+
+- "the Shelly shows it is on, so the command arrived" (or off) means all is well and nothing more is needed.
+- A warning that the command "was not sent again" means the plugin could not tell. Look at the device, or at whatever it controls, and send the command again yourself if it did not act. The device's state in Indigo is put right at the next check.
+
+If you see this often for one Shelly, look at its Wi-Fi signal, and try a longer **HTTP Request Timeout** in the plugin's settings.
+
 ## A switch at the wall takes a while to show in Indigo
 
 Neither the live connection nor the webhooks are reaching Indigo, so the change waited for the next check.

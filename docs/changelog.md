@@ -7,6 +7,16 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.4 — 7 December 2026
+
+A command is never sent twice after a lost reply. Before, when a command got no answer the plugin sent it again a second later, on the reasoning that sending "on" twice does no harm. That is true for a plug, but not for a relay that switches itself back, such as one that pulses a garage door or a gate. If the Shelly had obeyed and only its reply went missing, the second send arrived after the first pulse had ended and pulsed the relay again, so one press became two.
+
+Now the plugin sends a command again only when it can prove the first one never left, which means the connection to the Shelly was never made. When a reply is lost it does not resend. For a relay it reads the state back once and tells you in the Event Log what it found. Either the Shelly shows the change, so the command arrived and nothing was sent again, or one warning says the command was not sent again and the device may or may not have acted. Dimmer, cover, colour and LED commands with a lost reply now fail straight away with their usual error line.
+
+**Turn On For N Seconds** now respects **Lock Off**. The action switches the relay off again when the time is up, which is exactly what Lock Off is there to stop, so it is refused on a locked device with a warning. It also does nothing for a disabled device, accepts decimals such as 2.5, and refuses a blank, zero, negative or non-numeric Seconds value with an error, in the dialog and when it runs.
+
+Housekeeping: the example hardware addresses in the tests and in one comment are now made-up ones.
+
 ## 4.5.3 — 30 November 2026
 
 Housekeeping only: nothing changes in how the plugin works. The long version history at the top of plugin.py now lives only in the changelog.

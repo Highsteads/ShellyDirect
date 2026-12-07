@@ -3,18 +3,21 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2)
-# Date:        30-11-2026
-# Version:     4.5.3
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4)
+# Date:        07-12-2026 19:48
+# Version:     4.5.4
 #
 # Release history: docs/changelog.md in the repository.
 
 import concurrent.futures
 import csv
+import errno
+import http.client
 import http.server
 import indigo
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -265,7 +268,7 @@ def mac_from_mdns(name, properties=None):
       * Gen2+ (_shelly._tcp and _http._tcp) carries only gen/app/ver, so the MAC
         comes from the default instance name shellypluspluguk-aabbcc000013.
       * Gen2+ ALSO advertises a second _shelly._tcp record under the user's own
-        name ("Sonos Woofer Plug") with no MAC anywhere. That one yields nothing,
+        name ("Lounge Speaker Plug") with no MAC anywhere. That one yields nothing,
         which costs nothing: the same device's default-named record carries it.
       * Cameras and other kit on _http._tcp publish a TXT 'mac' of their own, so
         a TXT MAC is only trusted on a record that is already named like a Shelly.
@@ -506,6 +509,121 @@ def ended_timer_clears(data, states):
 
 
 # ---------------------------------------------------------------------------
+# Did a command reach the Shelly?
+#
+# A command is sent a second time only when the first provably never reached
+# the device. A read timeout, or a connection lost after the request went out,
+# means the Shelly may already have obeyed, and the plugin cannot know which
+# relays switch themselves back (an auto-off set on the device, a door or gate
+# pulse, On For Seconds): sent again, such a relay acts twice.
+# ---------------------------------------------------------------------------
+_NEVER_CONNECTED_ERRNOS = frozenset(
+    getattr(errno, name)
+    for name in ("ECONNREFUSED", "EHOSTDOWN", "EHOSTUNREACH", "ENETUNREACH")
+    if hasattr(errno, name))
+
+# Raised only while connecting: no connection, so no request.
+_NEVER_CONNECTED_TYPES = tuple(t for t in (
+    requests.exceptions.ConnectTimeout,
+    urllib3.exceptions.ConnectTimeoutError,
+    urllib3.exceptions.NewConnectionError,
+    getattr(urllib3.exceptions, "NameResolutionError", None),   # urllib3 2.x
+    socket.gaierror,
+    ConnectionRefusedError) if t is not None)
+
+# Raised only once a connection exists, so the request may have gone out. Any
+# of these anywhere in the chain outranks everything else: "No route to host"
+# inside urllib3's "Connection aborted" happened after the connection was made.
+_AFTER_CONNECT_TYPES = (
+    requests.exceptions.ReadTimeout,
+    urllib3.exceptions.ReadTimeoutError,
+    urllib3.exceptions.ProtocolError,
+    http.client.HTTPException,
+    ConnectionResetError,
+    ConnectionAbortedError,
+    BrokenPipeError)
+
+_EXCEPTION_CHAIN_LIMIT = 40
+
+
+def _exception_chain(exc):
+    """(every exception reachable from exc, whether that is all of them).
+
+    requests wraps urllib3's error, which wraps the socket's, through a mix of
+    args, .reason, __cause__ and __context__, so all four are followed."""
+    seen, todo, chain = set(), [exc], []
+    while todo:
+        err = todo.pop()
+        if not isinstance(err, BaseException) or id(err) in seen:
+            continue
+        if len(chain) >= _EXCEPTION_CHAIN_LIMIT:
+            return chain, False
+        seen.add(id(err))
+        chain.append(err)
+        todo.append(err.__cause__)
+        todo.append(err.__context__)
+        todo.append(getattr(err, "reason", None))
+        todo.extend(a for a in (getattr(err, "args", None) or ())
+                    if isinstance(a, BaseException))
+    return chain, True
+
+
+def request_never_sent(exc):
+    """True only when the request provably never reached the Shelly, so that
+    sending it again cannot make the device act twice.
+
+    Decided from the exception objects, never from message text: a connect
+    timeout, urllib3's "failed to establish a new connection" (name resolution
+    included), or a socket error of connection refused, host down, no route to
+    host or network unreachable -- and nothing in the chain that is only raised
+    once a connection exists. Anything not recognised counts as "may have been
+    delivered"."""
+    try:
+        chain, complete = _exception_chain(exc)
+        if not complete:
+            return False
+        if any(isinstance(err, _AFTER_CONNECT_TYPES) for err in chain):
+            return False
+        return any(isinstance(err, _NEVER_CONNECTED_TYPES)
+                   or (isinstance(err, OSError)
+                       and err.errno in _NEVER_CONNECTED_ERRNOS)
+                   for err in chain)
+    except Exception:
+        return False
+
+
+class _ReplyLost:
+    """What _switch_set returns when the reply to a command was lost and a
+    read-back could not show that it arrived. Falsy, so the command is never
+    shown as done, and distinct from False, so the caller knows the one
+    warning has been logged and adds no "failed to send" line of its own."""
+
+    def __bool__(self):
+        return False
+
+    def __repr__(self):
+        return "REPLY_LOST"
+
+
+REPLY_LOST = _ReplyLost()
+
+
+def on_for_seconds_value(raw):
+    """The Seconds of Turn On For N Seconds as a number above zero (whole
+    seconds stay an int), or None when it is blank, text, zero, negative or
+    not a finite number."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw) if isinstance(raw, (int, float)) else float(str(raw).strip())
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return int(value) if value == int(value) else value
+
+
+# ---------------------------------------------------------------------------
 # Switch settings held on the device (v3.20.0)
 #
 # A limit the Shelly enforces itself keeps working when Indigo is down, the
@@ -649,7 +767,7 @@ def price_band(pence, cheap_below, peak_above):
 # Measured live 26-09-2026 on a Plus Plug UK (2.0.1): a delta names only what
 # changed ({"switch:0": {"apower": 34.8}}), power changes about once a second
 # on a live load, and every message carries the device's MAC in `src`
-# ("shellypluspluguk-cc7b5c8a5138"). A leftover Home Assistant Bluetooth
+# ("shellypluspluguk-aabbcc000001"). A leftover Home Assistant Bluetooth
 # script on a plug streams several ble.scan_result events a second, which are
 # dropped before they are even parsed.
 # ---------------------------------------------------------------------------
@@ -1904,21 +2022,26 @@ class Plugin(indigo.PluginBase):
                 log(f'[{dev.name}] No IP address configured', level="ERROR")
                 return
 
+            # REPLY_LOST: the reply was lost and _switch_set has already said
+            # so in one warning. The command may have arrived, so "failed to
+            # send" would contradict it; the state is left alone either way.
             if action.deviceAction == indigo.kDeviceAction.TurnOn:
-                if self._set_output(dev, ip, True):
+                sent = self._set_output(dev, ip, True)
+                if sent:
                     self._log_activity(f'sent "{dev.name}" on')
                     dev.updateStateOnServer("onOffState", True)
-                else:
+                elif sent is not REPLY_LOST:
                     log(f'failed to send on to "{dev.name}"', level="ERROR")
 
             elif action.deviceAction == indigo.kDeviceAction.TurnOff:
                 if dev.pluginProps.get("lock_off", False):
                     log(f'[{dev.name}] Turn Off blocked - device is locked', level="WARNING")
                     return
-                if self._set_output(dev, ip, False):
+                sent = self._set_output(dev, ip, False)
+                if sent:
                     self._log_activity(f'sent "{dev.name}" off')
                     dev.updateStateOnServer("onOffState", False)
-                else:
+                elif sent is not REPLY_LOST:
                     log(f'failed to send off to "{dev.name}"', level="ERROR")
 
             elif action.deviceAction == indigo.kDeviceAction.Toggle:
@@ -1926,11 +2049,12 @@ class Plugin(indigo.PluginBase):
                 if new_state is False and dev.pluginProps.get("lock_off", False):
                     log(f'[{dev.name}] Toggle to Off blocked - device is locked', level="WARNING")
                     return
-                if self._set_output(dev, ip, new_state):
+                sent = self._set_output(dev, ip, new_state)
+                if sent:
                     label = "on" if new_state else "off"
                     self._log_activity(f'sent "{dev.name}" toggle -> {label}')
                     dev.updateStateOnServer("onOffState", new_state)
-                else:
+                elif sent is not REPLY_LOST:
                     log(f'failed to toggle "{dev.name}"', level="ERROR")
 
         except Exception as exc:
@@ -2001,11 +2125,35 @@ class Plugin(indigo.PluginBase):
     # Custom actions
     # ---------------------------------------------------------------------------
 
+    def validateActionConfigUi(self, values_dict, type_id, device_id):
+        errors = indigo.Dict()
+        if (type_id == "actionOnForSeconds"
+                and on_for_seconds_value(values_dict.get("seconds")) is None):
+            errors["seconds"] = ("Enter a number of seconds greater than zero, "
+                                 "for example 1 or 2.5.")
+        if errors:
+            return (False, values_dict, errors)
+        return (True, values_dict)
+
     def actionOnForSeconds(self, action):
         """Turn relay on for N seconds using Shelly's native toggle_after."""
         try:
-            dev     = indigo.devices[action.deviceId]
-            seconds = int(action.props.get("seconds", 1))
+            dev = indigo.devices[action.deviceId]
+            if not dev.enabled:
+                return
+            # The Shelly switches the relay off again when the time is up, and
+            # that is a switch-off Lock Off exists to stop (as for Turn Off).
+            if dev.pluginProps.get("lock_off", False):
+                log(f'[{dev.name}] Turn On For N Seconds blocked - device is locked, '
+                    f'and this action switches it off again', level="WARNING")
+                return
+            raw     = action.props.get("seconds", 1)
+            seconds = on_for_seconds_value(raw)
+            if seconds is None:
+                log(f'[{dev.name}] Turn On For N Seconds not sent: Seconds is '
+                    f'{ascii(raw)[:40]}, and it must be a number greater than zero',
+                    level="ERROR")
+                return
             ip      = self._command_ip(dev, f"On for {seconds} seconds")
             chan    = self._pref_int(dev.pluginProps, "channel_id", 0)
             if ip is None:
@@ -2013,12 +2161,12 @@ class Plugin(indigo.PluginBase):
             if not ip:
                 log(f'[{dev.name}] No IP for on_for_seconds', level="ERROR")
                 return
-            resp = self._rcommand(
-                f"http://{ip}/rpc/Switch.Set",
-                params={"id": chan, "on": "true", "toggle_after": seconds, "tag": COMMAND_TAG})
-            resp.raise_for_status()
-            self._log_activity(f'[{dev.name}] on for {seconds}s')
-            dev.updateStateOnServer("onOffState", True)
+            sent = self._switch_set(ip, chan, True, dev.name, toggle_after=seconds)
+            if sent:
+                self._log_activity(f'[{dev.name}] on for {seconds}s')
+                dev.updateStateOnServer("onOffState", True)
+            elif sent is not REPLY_LOST:
+                log(f'failed to send on for {seconds}s to "{dev.name}"', level="ERROR")
         except Exception as exc:
             log(f'[{action.deviceId}] on_for_seconds failed: {exc}', level="ERROR")
 
@@ -5575,19 +5723,32 @@ class Plugin(indigo.PluginBase):
 
     # One retry for a command that could not reach the device (v3.20.0). The
     # IoT Wi-Fi here drops a packet now and then, and "failed to send off to
-    # Sonos Left Speaker Plug" (26-09-2026 20:50) is what a single lost
-    # packet looked like. Every command sent this way is idempotent -- set on,
-    # set off, go to a position -- so sending it twice cannot do harm.
+    # a speaker plug" (26-09-2026 20:50) is what a single lost
+    # packet looked like. The retry is made only when the first attempt
+    # provably never reached the Shelly (request_never_sent). Commands are
+    # NOT all safe to send twice: a relay that switches itself back -- an
+    # auto-off set on the device, such as a door or gate pulse, or On For
+    # Seconds -- acts a second time if the first command did arrive and only
+    # its reply was lost. After a read timeout, a reset or anything else not
+    # recognised, the first error goes to the caller and nothing is re-sent.
     COMMAND_RETRY_DELAY = 1.0
+
+    # The least time worth giving the read-back after a lost reply.
+    COMMAND_READBACK_MIN = 0.5
 
     def _rcommand(self, url, params=None):
         try:
             return self._rget(url, params=params)
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
-            self.logger.debug(f"command to {url} failed ({type(exc).__name__}); "
-                              f"retrying once")
-            time.sleep(self.COMMAND_RETRY_DELAY)
-            return self._rget(url, params=params)
+        except Exception as exc:
+            if not request_never_sent(exc):
+                raise
+            self.logger.debug(f"command to {url} never reached the device "
+                              f"({type(exc).__name__}); sending it once more")
+        # Outside the except block on purpose: an error raised inside it would
+        # be chained to the first attempt's, and that first attempt's "never
+        # connected" must not vouch for the second request.
+        time.sleep(self.COMMAND_RETRY_DELAY)
+        return self._rget(url, params=params)
 
     def _set_output(self, dev, ip, on):
         """Dispatch on/off to the correct RPC component for this device type."""
@@ -5598,20 +5759,80 @@ class Plugin(indigo.PluginBase):
             return self._light_set(ip, chan, on=on, component=component)
         return self._switch_set(ip, chan, on, dev.name)
 
-    def _switch_set(self, ip, channel_id, on, dev_name=""):
-        on_str = "true" if on else "false"
+    def _switch_set(self, ip, channel_id, on, dev_name="", toggle_after=None):
+        """Send Switch.Set (with toggle_after for On For Seconds).
+
+        True when the Shelly took the command. False when it failed, reported
+        here. REPLY_LOST (falsy) when the reply was lost and a read-back could
+        not show the command arrived: one warning is logged here, the command
+        is not sent again, and the caller must not show it as done."""
+        started = time.monotonic()
+        params  = {"id": channel_id, "on": "true" if on else "false", "tag": COMMAND_TAG}
+        if toggle_after is not None:
+            params["toggle_after"] = toggle_after
         try:
-            resp = self._rcommand(f"http://{ip}/rpc/Switch.Set",
-                                  params={"id": channel_id, "on": on_str, "tag": COMMAND_TAG})
+            resp = self._rcommand(f"http://{ip}/rpc/Switch.Set", params=params)
+        except Exception as exc:
+            if not request_never_sent(exc):
+                return self._switch_reply_lost(ip, channel_id, on, dev_name,
+                                               toggle_after, exc, started)
+            if isinstance(exc, requests.exceptions.ConnectionError):
+                log(f'[{dev_name}] No route to {ip}', level="ERROR")
+            elif isinstance(exc, requests.exceptions.Timeout):
+                log(f'[{dev_name}] Timed out ({ip})', level="ERROR")
+            else:
+                log(f'[{dev_name}] Command failed: {exc}', level="ERROR")
+            return False
+        try:
             resp.raise_for_status()
             return True
-        except requests.exceptions.ConnectionError:
-            log(f'[{dev_name}] No route to {ip}', level="ERROR")
-        except requests.exceptions.Timeout:
-            log(f'[{dev_name}] Timed out ({ip})', level="ERROR")
         except Exception as exc:
             log(f'[{dev_name}] Command failed: {exc}', level="ERROR")
         return False
+
+    def _switch_reply_lost(self, ip, channel_id, on, dev_name, toggle_after, exc, started):
+        """No reply came back to a Switch.Set, so the Shelly may or may not
+        have obeyed. Never send it again: read the switch back once instead.
+
+        True when the Shelly shows the command arrived (the output reads the
+        commanded value and, for On For Seconds, a timer is running, since a
+        relay that was already on proves nothing). Otherwise REPLY_LOST, after
+        one warning. The read-back is given only what is left of the old worst
+        case of two timeouts and the retry delay, so Indigo's callback thread
+        is held no longer than before; with nothing left it is not made."""
+        word = "on" if on else "off"
+        if toggle_after is not None:
+            word = f"on for {toggle_after} second{'' if toggle_after == 1 else 's'}"
+        seen = "could not be read afterwards"
+        try:
+            left = started + 2 * self.timeout + self.COMMAND_RETRY_DELAY - time.monotonic()
+            wait = min(self.timeout, left)
+            if wait >= self.COMMAND_READBACK_MIN:
+                resp = self._rget(f"http://{ip}/rpc/Switch.GetStatus",
+                                  params={"id": channel_id}, timeout=wait)
+                resp.raise_for_status()
+                status = resp.json()
+                output = status.get("output")
+                if isinstance(output, bool):
+                    timed = status.get("timer_started_at") is not None
+                    if output == bool(on) and (toggle_after is None or timed):
+                        log(f'[{dev_name}] no reply came back to the {word} command, but '
+                            f'the Shelly shows it is {"on" if output else "off"}'
+                            f'{" with its timer running" if toggle_after is not None else ""}, '
+                            f'so the command arrived. Nothing was sent again.')
+                        return True
+                    seen = f'shows it is {"on" if output else "off"}'
+                    if output and toggle_after is not None:
+                        seen += " with no timer running"
+        except Exception as read_exc:
+            self.logger.debug(f"[{dev_name}] read-back after a lost reply failed: "
+                              f"{type(read_exc).__name__}: {read_exc}")
+        log(f'[{dev_name}] no reply came back to the {word} command '
+            f'({type(exc).__name__}) and the Shelly {seen}. The command was not sent '
+            f'again, because a relay that switches itself back, such as a door or gate '
+            f'pulse, would act twice. The device may or may not have acted.',
+            level="WARNING")
+        return REPLY_LOST
 
     def _light_set(self, ip, channel_id, on, brightness=None, component="Light"):
         """Set on/brightness via the device's RPC component. component is

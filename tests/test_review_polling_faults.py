@@ -17,6 +17,8 @@ import types
 import pytest
 import requests
 
+from command_wire import connect_timeout, refused
+
 
 class FakeDev:
     def __init__(self, dev_id, name, type_id="shellyRelay", props=None, states=None):
@@ -105,11 +107,15 @@ def test_switch_set_reports_failure_on_an_http_error(plugin_mod, quiet_log):
     assert quiet_log and quiet_log[0][0] == "ERROR"
 
 
-@pytest.mark.parametrize("exc", [requests.exceptions.ConnectionError("x"),
-                                 requests.exceptions.Timeout("x")])
-def test_switch_set_reports_failure_when_the_shelly_is_unreachable(plugin_mod, quiet_log, exc):
-    host, _ = _switch_host(plugin_mod, exc=exc)
+# Built as requests builds them: a refused connection and a connect timeout
+# are the failures that prove the Shelly was never reached. A lost reply is a
+# different case with its own tests (test_command_retry.py).
+@pytest.mark.parametrize("build", [refused, connect_timeout],
+                         ids=["refused", "connect-timeout"])
+def test_switch_set_reports_failure_when_the_shelly_is_unreachable(plugin_mod, quiet_log, build):
+    host, _ = _switch_host(plugin_mod, exc=build())
     assert plugin_mod.Plugin._switch_set(host, "10.0.0.5", 0, True, "Kettle") is False
+    assert [lvl for lvl, _m in quiet_log] == ["ERROR"]
 
 
 def test_a_failed_turn_on_leaves_the_indigo_state_alone(plugin_mod, quiet_log):

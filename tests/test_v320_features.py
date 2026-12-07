@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 
 import pytest
 
+from command_wire import refused
+
 
 class FakeDev:
     def __init__(self, dev_id, name, type_id="shellyRelay", ip="192.168.1.5",
@@ -158,13 +160,16 @@ def test_who_is_written_only_when_it_changes(plugin_mod):
 
 # ── one retry for a lost command ─────────────────────────────────────────────
 
+# The errors are built as requests builds a refused connection: only a command
+# that provably never reached the Shelly is sent again (test_command_retry.py).
+
 def test_a_lost_command_is_sent_once_more(plugin_mod):
     calls = []
 
     def _rget(url, params=None, timeout=None):
         calls.append(url)
         if len(calls) == 1:
-            raise plugin_mod.requests.exceptions.ConnectionError("no route")
+            raise refused()
         return FakeResp({"was_on": False})
 
     host = types.SimpleNamespace(_rget=_rget, logger=_logger(), COMMAND_RETRY_DELAY=0)
@@ -173,11 +178,15 @@ def test_a_lost_command_is_sent_once_more(plugin_mod):
 
 
 def test_a_command_that_fails_twice_still_fails(plugin_mod):
+    calls = []
+
     def _rget(url, params=None, timeout=None):
-        raise plugin_mod.requests.exceptions.ConnectionError("no route")
+        calls.append(url)
+        raise refused()
     host = types.SimpleNamespace(_rget=_rget, logger=_logger(), COMMAND_RETRY_DELAY=0)
     with pytest.raises(plugin_mod.requests.exceptions.ConnectionError):
         plugin_mod.Plugin._rcommand(host, "http://x/rpc/Switch.Set")
+    assert len(calls) == 2
 
 
 # ── grouped offline reporting ────────────────────────────────────────────────

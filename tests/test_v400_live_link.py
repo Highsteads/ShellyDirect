@@ -22,7 +22,7 @@ import pytest
 
 class FakeDev:
     def __init__(self, dev_id, name, type_id="shellyRelay", ip="192.168.1.13",
-                 chan="0", mac="CC7B5C8A5138", states=None):
+                 chan="0", mac="AABBCC000001", states=None):
         self.id, self.name, self.deviceTypeId = dev_id, name, type_id
         self.enabled = self.configured = True
         self.pluginProps = {"ip_address": ip, "channel_id": chan, "mac_address": mac,
@@ -30,7 +30,7 @@ class FakeDev:
         self.states = dict(states or {})
 
 
-SRC = "shellypluspluguk-cc7b5c8a5138"
+SRC = "shellypluspluguk-aabbcc000001"
 FULL = {"id": 1, "src": SRC, "result": {
     "switch:0": {"id": 0, "source": "init", "output": True, "apower": 32.6,
                  "voltage": 255.1, "current": 0.16, "aenergy": {"total": 521217.8},
@@ -40,7 +40,7 @@ POWER_ONLY = {"src": SRC, "method": "NotifyStatus",
               "params": {"ts": 1790462160.61, "switch:0": {"apower": 34.8}}}
 SWITCHED_OFF = {"src": SRC, "method": "NotifyStatus",
                 "params": {"ts": 1790462170.0, "switch:0": {"output": False, "source": "button"}}}
-BUTTON = {"src": "shelly1minig4-7c2c6774c698", "method": "NotifyEvent",
+BUTTON = {"src": "shelly1minig4-aabbcc000003", "method": "NotifyEvent",
           "params": {"ts": 1.0, "events": [{"component": "input:0", "id": 0,
                                             "event": "double_push", "ts": 1.0}]}}
 
@@ -159,7 +159,7 @@ def test_a_device_at_another_address_is_untouched(plugin_mod, monkeypatch):
 # ── identity ─────────────────────────────────────────────────────────────────
 
 def test_the_wrong_box_at_the_address_is_ignored(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", mac="AABBCC000001")
+    plug = FakeDev(1, "NAS Plug", mac="AABBCC0000EE")
     host = _host(plugin_mod, [plug], monkeypatch)
     host._on_link_message("192.168.1.13", FULL)
     host._apply_link_updates(1000.0)
@@ -169,21 +169,21 @@ def test_the_wrong_box_at_the_address_is_ignored(plugin_mod, monkeypatch):
 # ── button presses ───────────────────────────────────────────────────────────
 
 def test_a_pushed_button_press_fires_the_trigger_once(plugin_mod, monkeypatch):
-    garage = FakeDev(6, "Garage", ip="192.168.1.26", mac="7C2C6774C698")
+    garage = FakeDev(6, "Garage", ip="192.168.1.26", mac="AABBCC000003")
     host = _host(plugin_mod, [garage], monkeypatch)
     host._on_link_message("192.168.1.26", BUTTON)
     assert host.fired == [("inputButtonPress", 6, {"input_id": "0", "press_type": "double"})]
 
 
 def test_only_the_channel_0_relay_owns_the_input(plugin_mod, monkeypatch):
-    ch1 = FakeDev(7, "Ch2", ip="192.168.1.26", chan="1", mac="7C2C6774C698")
+    ch1 = FakeDev(7, "Ch2", ip="192.168.1.26", chan="1", mac="AABBCC000003")
     host = _host(plugin_mod, [ch1], monkeypatch)
     host._on_link_message("192.168.1.26", BUTTON)
     assert host.fired == []
 
 
 def test_a_script_event_is_not_a_button(plugin_mod, monkeypatch):
-    garage = FakeDev(6, "Garage", ip="192.168.1.26", mac="7C2C6774C698")
+    garage = FakeDev(6, "Garage", ip="192.168.1.26", mac="AABBCC000003")
     host = _host(plugin_mod, [garage], monkeypatch)
     host._on_link_message("192.168.1.26", {"src": BUTTON["src"], "method": "NotifyEvent",
                                            "params": {"events": [{"component": "script:1",

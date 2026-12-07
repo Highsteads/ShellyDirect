@@ -53,7 +53,16 @@ A Shelly that leaves the factory on firmware 2.0 or later only accepts secure (H
 
 ## A command that does not arrive
 
-If the plugin cannot reach a Shelly when it sends a command, it tries once more a second later before it reports the command as failed. Every command is of the "set it on" or "set it off" kind, so sending it twice does no harm.
+If the plugin cannot connect to a Shelly when it sends a command, it tries once more a second later before it reports the command as failed. It only does this when the command certainly never reached the Shelly.
+
+If the Shelly was reached but no reply came back, the plugin does not send the command again. The Shelly may already have obeyed, and a relay that switches itself back, such as one that pulses a garage door or a gate, would act twice if the command arrived a second time.
+
+For an on or off command to a relay, and for **Turn On For N Seconds**, the plugin reads the relay once instead:
+
+- If the relay shows the change, the command counts as sent. The Event Log says that no reply came back, that the Shelly shows the change and that nothing was sent again.
+- If the relay does not show the change, or cannot be read, the Event Log has one warning. It says the command was not sent again and that the device may or may not have acted. The device's state in Indigo is left as it was until the next check reads it.
+
+For a dimmer, a cover or a colour command there is no read-back. The Event Log says the command failed and nothing is sent again.
 
 ## When a Shelly stops answering
 

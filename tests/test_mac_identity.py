@@ -181,7 +181,7 @@ def test_mdns_note_and_lookup(plugin_mod):
     p = make_plugin(plugin_mod)
     p._mdns_note("aabbcc000011", "192.168.1.119")
     assert p._mdns_lookup("AA:BB:CC:00:00:11") == "192.168.1.119"
-    assert p._mdns_lookup("A085E3BD3928") is None
+    assert p._mdns_lookup("AABBCC000002") is None
 
 
 def test_mdns_note_ignores_junk(plugin_mod):
@@ -212,12 +212,12 @@ def test_mismatched_mac_refuses_the_poll(plugin_mod, logged):
     # The 21-Jul incident: another plug now answers on this address.
     p   = make_plugin(plugin_mod, macs_at={"192.168.1.218": "AABBCC000011"})
     dev = FakeDev(name="Washing Machine Monitor",
-                  mac="A085E3BD3928", ip="192.168.1.218")
+                  mac="AABBCC000002", ip="192.168.1.218")
     assert p._target_ip(dev) is None          # nothing may be written
     assert dev.state_writes == []
     warnings = [m for lvl, m in logged if lvl == "WARNING"]
     assert len(warnings) == 1
-    assert "A085E3BD3928" in warnings[0]      # both MACs named
+    assert "AABBCC000002" in warnings[0]      # both MACs named
     assert "AABBCC000011" in warnings[0]
     assert "192.168.1.218" in warnings[0]     # and the address
 
@@ -225,7 +225,7 @@ def test_mismatched_mac_refuses_the_poll(plugin_mod, logged):
 def test_mismatch_warns_once_not_every_poll(plugin_mod, logged):
     p   = make_plugin(plugin_mod, macs_at={"192.168.1.218": "AABBCC000011"},
                       verify_secs=0)
-    dev = FakeDev(mac="A085E3BD3928", ip="192.168.1.218")
+    dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218")
     for _ in range(10):
         assert p._target_ip(dev) is None
     assert len([m for lvl, m in logged if lvl == "WARNING"]) == 1
@@ -233,9 +233,9 @@ def test_mismatch_warns_once_not_every_poll(plugin_mod, logged):
 
 def test_mismatch_then_found_elsewhere_self_heals(plugin_mod, logged):
     p = make_plugin(plugin_mod, macs_at={"192.168.1.218": "AABBCC000011",
-                                         "192.168.1.219": "A085E3BD3928"})
-    dev = FakeDev(mac="A085E3BD3928", ip="192.168.1.218")
-    p._mdns_note("A085E3BD3928", "192.168.1.219")
+                                         "192.168.1.219": "AABBCC000002"})
+    dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218")
+    p._mdns_note("AABBCC000002", "192.168.1.219")
     assert p._target_ip(dev) == "192.168.1.219"
     assert dev.pluginProps["ip_address"] == "192.168.1.219"     # stored props updated
     infos = [m for lvl, m in logged if lvl == "INFO"]
@@ -247,8 +247,8 @@ def test_mismatch_then_found_elsewhere_self_heals(plugin_mod, logged):
 def test_relocation_confirms_before_rewriting_props(plugin_mod, logged):
     # mDNS says the MAC is at .120 but something else answers there — refuse.
     p = make_plugin(plugin_mod, macs_at={"192.168.1.220": "AAAAAAAAAAAA"})
-    dev = FakeDev(mac="A085E3BD3928", ip="192.168.1.218")
-    p._mdns_note("A085E3BD3928", "192.168.1.220")
+    dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218")
+    p._mdns_note("AABBCC000002", "192.168.1.220")
     p._identity_bad[dev.id] = "AABBCC000011"
     assert p._target_ip(dev) is None
     assert dev.pluginProps["ip_address"] == "192.168.1.218"     # untouched
@@ -268,22 +268,22 @@ def test_unreadable_mac_does_not_block_the_poll(plugin_mod, logged):
     # Device switched off at the wall: GetDeviceInfo fails, the poll proceeds
     # and fails in the normal way, and nothing is said.
     p   = make_plugin(plugin_mod, macs_at={})
-    dev = FakeDev(mac="A085E3BD3928", ip="192.168.1.218")
+    dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218")
     assert p._target_ip(dev) == "192.168.1.218"
     assert logged == []
 
 
 def test_failing_device_skips_the_extra_request(plugin_mod):
-    p   = make_plugin(plugin_mod, macs_at={"192.168.1.218": "A085E3BD3928"})
-    dev = FakeDev(mac="A085E3BD3928", ip="192.168.1.218")
+    p   = make_plugin(plugin_mod, macs_at={"192.168.1.218": "AABBCC000002"})
+    dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218")
     p.fail_count[dev.id] = 7
     assert p._target_ip(dev) == "192.168.1.218"
     assert p._reads == []          # no second timeout per tick for an absent plug
 
 
 def test_returning_device_is_reverified(plugin_mod):
-    p   = make_plugin(plugin_mod, macs_at={"192.168.1.218": "A085E3BD3928"})
-    dev = FakeDev(mac="A085E3BD3928", ip="192.168.1.218")
+    p   = make_plugin(plugin_mod, macs_at={"192.168.1.218": "AABBCC000002"})
+    dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218")
     p._mac_verified[dev.id] = time.time()
     p.fail_count[dev.id]    = 4
     dev.states["deviceOnline"] = True
@@ -297,7 +297,7 @@ def test_returning_device_is_reverified(plugin_mod):
 
 def test_relocation_is_throttled_and_silent(plugin_mod, logged):
     p   = make_plugin(plugin_mod)
-    dev = FakeDev(mac="A085E3BD3928", ip="192.168.1.218")
+    dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218")
     for _ in range(20):
         p._try_relocate(dev)
     assert p._reads == []          # MAC not advertised: a dict lookup, no network
@@ -306,7 +306,7 @@ def test_relocation_is_throttled_and_silent(plugin_mod, logged):
 
 def test_poll_failure_does_not_spam(plugin_mod, logged, monkeypatch):
     p   = make_plugin(plugin_mod)
-    dev = FakeDev(mac="A085E3BD3928", ip="192.168.1.218",
+    dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218",
                   props={"suppress_offline_alerts": True})
     dev.states["deviceOnline"] = True
     monkeypatch.setattr(plugin_mod.Plugin, "_fire_trigger",
@@ -329,7 +329,7 @@ def test_address_clash_detected(plugin_mod, monkeypatch):
                     mac="AABBCC000011", ip="192.168.1.218")
     _patch_devices(plugin_mod, monkeypatch, [other])
     clash = p._address_clash("192.168.1.218",
-                             {"channel_id": "0", "mac_address": "A085E3BD3928"},
+                             {"channel_id": "0", "mac_address": "AABBCC000002"},
                              "shellyRelay", 1)
     assert clash == "Garage Outside Mains Plug"
 
