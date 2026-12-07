@@ -354,6 +354,17 @@
 				<Label>Local IP address of the Shelly device configured in cover mode (e.g. 192.168.1.30)</Label>
 			</Field>
 			<Field id="sep1" type="separator"/>
+			<Field id="channel_id" type="menu" defaultValue="0">
+				<Label>Channel:</Label>
+				<List>
+					<Option value="0">0 - Single cover or Cover 1</Option>
+					<Option value="1">1 - Cover 2</Option>
+				</List>
+			</Field>
+			<Field id="hlpChan" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Use 0 unless the Shelly drives two covers. For two, make one device for each.</Label>
+			</Field>
+			<Field id="sepChan" type="separator"/>
 			<Field id="mirror_to_variable" type="checkbox" defaultValue="false">
 				<Label>Mirror States to Variables:</Label>
 			</Field>
@@ -819,6 +830,17 @@
 				<Label>Local IP address of the Shelly energy meter (e.g. 192.168.1.60)</Label>
 			</Field>
 			<Field id="sep1" type="separator"/>
+			<Field id="channel_id" type="menu" defaultValue="0">
+				<Label>Channel:</Label>
+				<List>
+					<Option value="0">0 - Single meter or Clamp 1</Option>
+					<Option value="1">1 - Clamp 2 (Pro EM, EM Gen 3)</Option>
+				</List>
+			</Field>
+			<Field id="hlpChan" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Use 0 for a 3-phase meter and for a single clamp. A Pro EM or EM Gen 3 with two clamps needs one device for each.</Label>
+			</Field>
+			<Field id="sepChan" type="separator"/>
 			<Field id="is_3phase" type="checkbox" defaultValue="false">
 				<Label>3-Phase Meter:</Label>
 			</Field>
@@ -946,7 +968,7 @@
 				<Label>Gateway IP Address:</Label>
 			</Field>
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
-				<Label>IP address of the Shelly Gen2/3/4 device acting as the BLE gateway (e.g. 192.168.1.10). NOT the button's own IP — BLU buttons have no IP.</Label>
+				<Label>IP address of the Shelly Gen2/3/4 device acting as the BLE gateway (e.g. 192.168.1.10). NOT the button's own IP - BLU buttons have no IP.</Label>
 			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="bthome_id" type="textfield" defaultValue="200">
@@ -996,7 +1018,7 @@
 				<Label>Gateway IP Address:</Label>
 			</Field>
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
-				<Label>IP address of the Shelly Gen2/3/4 device acting as the BLE gateway (e.g. 192.168.1.10). NOT the button's own IP — BLU devices have no IP.</Label>
+				<Label>IP address of the Shelly Gen2/3/4 device acting as the BLE gateway (e.g. 192.168.1.10). NOT the button's own IP - BLU devices have no IP.</Label>
 			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="bthome_id" type="textfield" defaultValue="200">

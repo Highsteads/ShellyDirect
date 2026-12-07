@@ -33,7 +33,7 @@ These are under **Device Actions → Advanced** when you add an action.
 | **Set Tilt Angle** | Cover | Sets the slats of a venetian blind, from 0 (closed) to 100 (open), as a whole number. |
 | **Set Brightness** | Dimmer | Sets the brightness, from 0 to 100, as a whole number. |
 | **Set RGBW Color** | RGBW | Sets **Red**, **Green**, **Blue** and **White**, each from 0 to 255, and **Brightness** from 0 to 100, and turns the light on. If the RGBW is set up in the Shelly app to drive plain white lights, it has no colour to set, and the Event Log says so. |
-| **Set Light Effect** | RGBW | Does nothing, and says so in the Event Log, because these Shellys have no equivalent of the effects on the older models. It is kept so older actions do not break. |
+| **Set Light Effect (not supported)** | RGBW | Does nothing, and says so in the Event Log and in its own dialog, because these Shellys have no equivalent of the effects on the older models. It is kept so older actions do not break. |
 | **Update Firmware** | Any mains Shelly | Installs the latest firmware — see [Firmware updates](firmware.md). |
 | **Set Firmware Hold** | Any mains Shelly | Ticks or unticks **Hold Firmware** on the device. |
 

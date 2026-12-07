@@ -7,6 +7,20 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.13 — 7 December 2026
+
+The Configure dialog now checks every field before it saves. It refuses a server address that is not four numbers or a plain host name, a webhook port outside 1024 to 65535, a battery silence limit below one hour, and price limits that are not numbers or where Peak Above is lower than Cheap Below. A blank field still means the default, and a field you cannot see never stops a save. This matters more than it did, because since 4.5.11 a changed server address re-points every Shelly's webhooks at once.
+
+Opening a device's settings and saving without changing anything no longer restarts the device. Cover and energy-meter devices have a Channel menu, for the second channel of a two-channel Shelly.
+
+The price light looks after itself. Only one colour pass runs at a time. When the price stops being known, a ring keeps its colour for ten minutes and is then put back the way you had it, with one line in the Event Log. A rate with no time zone is skipped, with one warning, and never sets a colour. A plug that has not been opted in is never sent a colour.
+
+A Shelly with a password that has no device yet is no longer guessed at by **Discover Shelly Devices**. The plugin does not send your password to an address it does not know, so it lists such a Shelly as "has a password" and asks you to add it by its address. Before this, a protected Shelly in cover mode could be created as two relays.
+
+A device whose Shelly has moved to a new address, and which answers there with its own identity, has its stored address updated, with one line saying so. A device with no stored identity whose first check fails gets its webhooks at the next round, where it used to wait six hours.
+
+**Set Light Effect** is now labelled "not supported". Shelly's Gen 2 and later devices have no built-in effects to start, so the action has always sent nothing. It is kept so that older action groups still load.
+
 ## 4.5.12 — 7 December 2026
 
 The live connection recovers faster and more calmly. After a connection that had been up for a minute or more drops, the plugin reconnects in about five seconds, where the wait used to keep growing from one drop to the next. A Shelly that keeps dropping is still backed off, up to two minutes. Each wait is shortened by a random amount, so after a Wi-Fi outage your Shellys do not all reconnect in the same second. When a connection drops, its device is polled on the next round, and readings held from the old connection are thrown away. A reading is now at most about two and a half minutes old in the worst case.

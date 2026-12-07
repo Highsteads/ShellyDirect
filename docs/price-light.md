@@ -39,3 +39,5 @@ To do it one plug at a time instead, double-click the plug in Indigo and tick **
 - Untick **Show Electricity Price on Plug LED Rings** in the plugin's settings and every ring goes back to how it was.
 - If the menu item cannot reach a plug to find out whether it has a ring, it ticks it anyway, and the ring shows the price when the plug is back, if it has one.
 - Each time the band changes, the plugin's own log notes the new rate and the price.
+- If the price stops being known, because the rates have run out or the variable is blank or not a number, the rings keep their colour for ten minutes. After that they go back to how they were, and the Event Log says so once, until the price is known again. A plug that is not showing the price is never touched.
+- Each time in the list needs its time zone, as Octopus gives it (`2026-12-07T16:00:00Z` or `+00:00` on the end). A rate whose time has none is not used, and the Event Log says so once while a plug shows the price.

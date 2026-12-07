@@ -88,6 +88,8 @@ Before it uses a Modbus reading, the plugin checks that the Shelly answering is 
 
 For a blind, shutter or gate driven by a two-output Shelly in cover mode. **Turn On** opens it, **Turn Off** closes it and **Toggle** does whichever is the opposite of now. The [Actions and triggers](actions-and-triggers.md) page lists the actions for stopping it, sending it to a position and tilting the slats.
 
+Its **Channel** setting is 0 for a Shelly that drives one cover. For a Shelly that drives two, make one device for each and set the second to 1.
+
 | Shown as | What it means |
 |---|---|
 | **On / Off** | On while it is open or opening. |
@@ -121,6 +123,8 @@ A colour light strip or lamp on a Plus RGBW PM. It answers the same commands as 
 ## Shelly Energy Meter
 
 A meter that clamps round a cable. It measures, it does not switch. The device list shows the total power it is measuring, in watts.
+
+Its **Channel** setting is 0 for a 3-phase meter and for the first clamp. A Pro EM or EM Gen 3 with two clamps needs one device for each, with the second set to 1. Discovery sets it for you.
 
 | Shown as | What it means |
 |---|---|

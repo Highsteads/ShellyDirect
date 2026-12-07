@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12)
-# Date:        07-12-2026 22:36
-# Version:     4.5.12
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13)
+# Date:        07-12-2026 22:56
+# Version:     4.5.13
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -272,6 +272,14 @@ IDENTITY_CONFIRM_THROTTLE = 60     # seconds between confirm requests at a new a
 # at its address first.
 MDNS_TRUST_SECS           = 1800
 SENDER_MAC_TTL            = 300     # a MAC read at a webhook sender's address is kept 5 min
+BOUND_SET_SECS            = 5       # the sign-in's set of bound addresses is kept 5 s
+# Said when a Shelly with a password cannot be identified without its sign-in
+# (AUDIT-P6a N1). The sign-in goes only to the address of a device, so adding
+# it by hand is how it gets one.
+SIGN_IN_NEEDED = ("has a password set, so it cannot be identified without its "
+                  "sign-in, and the sign-in is sent only to the address of a "
+                  "device. Add it by hand with its address (New Device, Shelly "
+                  "Direct) -- skipped")
 # How long after the identity check on a returning device's first poll that
 # check still counts, so _mark_online does not ask for the MAC again.
 IDENTITY_RETURN_FRESH     = 120
@@ -1330,13 +1338,19 @@ PRICE_COLOURS = {                       # Shelly LED colours are 0-100 per chann
 }
 LED_UI_COMPONENTS = ("pluguk_ui", "plugs_ui")
 PRICE_NONE = "none"                     # the "- none -" choice in the source menus
+PRICE_STALE_SECS = 600                  # an unknown price for this long uncolours the rings
 
 
-def parse_rate_spans(text):
+def parse_rate_spans(text, unusable=None):
     """[(start, end, pence)] from an Octopus-style rates list (JSON text).
 
     Each entry needs valid_from, valid_to and value_inc_vat. valid_to may be
     null for an open-ended rate. Anything unreadable is skipped.
+
+    A time with no zone (2026-12-07T16:00:00, finding 45) cannot be compared
+    with the clock, so its row is skipped too, as is a price that is not a
+    finite number. When `unusable` is a list, the first such time is added to
+    it, so the caller can say once why the list is short.
     """
     try:
         data = json.loads(text) if isinstance(text, str) else text
@@ -1349,18 +1363,51 @@ def parse_rate_spans(text):
             raw_end = row.get("valid_to")
             end = (datetime.fromisoformat(str(raw_end).replace("Z", "+00:00"))
                    if raw_end else None)
-            spans.append((start, end, float(row["value_inc_vat"])))
-        except (KeyError, TypeError, ValueError):
+            pence = float(row["value_inc_vat"])
+        except (AttributeError, KeyError, TypeError, ValueError):
             continue
+        if start.tzinfo is None or (end is not None and end.tzinfo is None):
+            if unusable is not None and not unusable:
+                unusable.append(str(row.get("valid_from")))
+            continue
+        if not math.isfinite(pence):
+            continue
+        spans.append((start, end, pence))
     return spans
 
 
 def price_now(spans, now_utc):
-    """The price of the span covering `now_utc`, or None."""
+    """The price of the span covering `now_utc`, or None. A span whose times
+    cannot be compared with `now_utc` is passed over, never raised on."""
     for start, end, pence in spans:
-        if start <= now_utc and (end is None or now_utc < end):
-            return pence
+        try:
+            if start <= now_utc and (end is None or now_utc < end):
+                return pence
+        except TypeError:
+            continue
     return None
+
+
+def price_lock(host):
+    """The lock that keeps the price light to one pass at a time."""
+    lock = getattr(host, "_price_busy", None)
+    if lock is None:
+        lock = host._price_busy = threading.Lock()
+    return lock
+
+
+def say_price_problems(host, wanted_any):
+    """One WARNING when the rates list holds times with no zone, and one
+    line when they are fixed, said only while a plug shows the price."""
+    bad = getattr(host, "_price_rates_unusable", "") if wanted_any else ""
+    said = getattr(host, "_price_rates_said", "")
+    if bad and not said:
+        log(f"The electricity rates list has times with no time zone, such as "
+            f"{bad}, so those rates are not used and the LED rings show no price "
+            f"for them. Add Z or +00:00 to each time.", level="WARNING")
+    elif said and not bad and wanted_any:
+        log("The electricity rates list can be read again.")
+    host._price_rates_said = bad if wanted_any else said
 
 
 def price_band(pence, cheap_below, peak_above):
@@ -1372,6 +1419,131 @@ def price_band(pence, cheap_below, peak_above):
     if pence > peak_above:
         return "peak"
     return "standard"
+
+
+# ---------------------------------------------------------------------------
+# Dialog checks (findings 19, 69, 124)
+#
+# A dialog hands a value back as text after a save, and as the plugin's own
+# type (an int, a float) when it was never saved, so every check takes either.
+# A blank optional field is always accepted: the plugin falls back to its
+# default for it, exactly as before.
+# ---------------------------------------------------------------------------
+
+_HOSTNAME_RE = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                          r"(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
+
+
+def octets_ok(parts):
+    """True when every part is a plain ASCII number from 0 to 255. str.isdigit
+    alone lets through digits int() cannot read (a superscript two)."""
+    return bool(parts) and all(
+        p.isascii() and p.isdigit() and len(p) <= 3 and int(p) <= 255 for p in parts)
+
+
+def dialog_text(value):
+    """A dialog value as stripped text, None and a missing key as ""."""
+    return "" if value is None else str(value).strip()
+
+
+def dialog_whole(value, low, high):
+    """("blank", None), ("ok", n) or ("bad", None) for a whole number field.
+    A real bool is never a number here."""
+    if isinstance(value, bool):
+        return "bad", None
+    if isinstance(value, int):
+        return ("ok", value) if low <= value <= high else ("bad", None)
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer() and low <= value <= high:
+            return "ok", int(value)
+        return "bad", None
+    text = dialog_text(value)
+    if not text:
+        return "blank", None
+    if not (text.isascii() and text.isdigit()):
+        return "bad", None
+    number = int(text)
+    return ("ok", number) if low <= number <= high else ("bad", None)
+
+
+def dialog_price(value):
+    """("blank", None), ("ok", pence) or ("bad", None): a finite number
+    (below nought too: some tariffs pay you to use power)."""
+    if isinstance(value, bool):
+        return "bad", None
+    text = dialog_text(value)
+    if not text:
+        return "blank", None
+    try:
+        number = float(text)
+    except ValueError:
+        return "bad", None
+    if not math.isfinite(number):
+        return "bad", None
+    return "ok", number
+
+
+def server_address_ok(text):
+    """A dotted IPv4 address, or a plain host name. Text of digits and dots
+    must be a whole IPv4 address (four numbers, each 0 to 255), and so must
+    text that starts with a number and a dot (192.168.1.x is a typing slip,
+    not a host name)."""
+    if not text or not text.isascii():
+        return False
+    if all(c.isdigit() or c == "." for c in text) or text.split(".")[0].isdigit():
+        return len(text.split(".")) == 4 and octets_ok(text.split("."))
+    return len(text) <= 253 and _HOSTNAME_RE.fullmatch(text) is not None
+
+
+# What a restart prop means when it is missing from the props (finding 116):
+# a device made before the field existed, or by discovery, has no key, and its
+# first dialog save supplies the field's default. Read the same way, so an
+# unchanged save does not restart the device.
+RESTART_BOOLS    = ("manage_switch_settings",)
+RESTART_DEFAULTS = {"channel_id": "0", "display_kind": "value"}
+
+
+def restart_prop_value(props, key):
+    value = props.get(key)
+    if key in RESTART_BOOLS:
+        return as_bool(value, False)
+    return dialog_text(value) or RESTART_DEFAULTS.get(key, "")
+
+
+def validate_other_prefs(values_dict, errors):
+    """The rest of Configure (findings 19, 69, 124). Each blank field is
+    accepted (the plugin uses its default, as it always has), so a dialog
+    saved before these checks existed still saves unchanged."""
+    # The server address is ignored while IndigoSecrets supplies one, so
+    # it is not checked then: an ignored field must never stop a save.
+    server = dialog_text(values_dict.get("indigo_server_ip"))
+    if server and not _SECRETS_INDIGO_IP and not server_address_ok(server):
+        errors["indigo_server_ip"] = ("Enter the Indigo Mac's address as four numbers "
+                                      "from 0 to 255, such as 192.168.1.5, or leave it "
+                                      "blank.")
+    if dialog_whole(values_dict.get("webhook_port"), 1024, 65535)[0] == "bad":
+        errors["webhook_port"] = ("Enter a whole number from 1024 to 65535, or leave it "
+                                  "blank for 8178.")
+    if dialog_whole(values_dict.get("battery_stale_hours"), 1, 8760)[0] == "bad":
+        errors["battery_stale_hours"] = ("Enter a whole number of hours, 1 or more, or "
+                                         "leave it blank for 12.")
+    # The thresholds are shown only while the price light is ticked, and
+    # a field the user cannot see must not stop a save.
+    if as_bool(values_dict.get("price_light_enabled"), False):
+        cheap_state, cheap = dialog_price(values_dict.get("price_cheap_below"))
+        peak_state, peak   = dialog_price(values_dict.get("price_peak_above"))
+        if cheap_state == "bad":
+            errors["price_cheap_below"] = ("Enter a price in pence, such as 20, or leave "
+                                           "it blank for 20.")
+        if peak_state == "bad":
+            errors["price_peak_above"] = ("Enter a price in pence, such as 30, or leave "
+                                          "it blank for 30.")
+        if cheap_state != "bad" and peak_state != "bad":
+            cheap = 20.0 if cheap is None else cheap
+            peak  = 30.0 if peak is None else peak
+            if cheap > peak:
+                errors["price_peak_above"] = (f"Peak Above ({peak:g}p) must not be lower "
+                                              f"than Cheap Below ({cheap:g}p).")
 
 
 # ---------------------------------------------------------------------------
@@ -2332,6 +2504,7 @@ class Plugin(indigo.PluginBase):
         self._price_band       = None
         self._price_pence      = None
         self._firmware_busy    = threading.Lock()
+        self._price_busy       = threading.Lock()   # one price-light pass at a time
         self._fw_running       = {}   # {ip: (ts asked, version)} the firmware each Shelly runs
         self._fw_announced     = None # {box key: version} already announced; read on first use
         self._switch_cmd_at    = {}   # {(ip, switch id): time.monotonic() of the last Switch.Set}
@@ -2348,6 +2521,7 @@ class Plugin(indigo.PluginBase):
         self._live_lock        = threading.Lock()   # v4.5.0: one liveConnection write at a time
         self._link_status      = {}   # {dev_id: merged component status}
         self._link_dirty       = {}   # {dev_id: ts of the first unapplied delta}
+        self._link_poll_waiting = set()  # relays with one poll asked until a full status (N6)
         self._link_applied     = {}   # {dev_id: ts of the last pushed write}
         self._link_warned      = set()# ips whose identity refusal was reported
 
@@ -2504,6 +2678,7 @@ class Plugin(indigo.PluginBase):
 
     def deviceStartComm(self, dev):
         self.logger.debug(f"deviceStartComm: {dev.name} ({dev.deviceTypeId})")
+        self._bound_cache = None            # the sign-in's bound set (N2)
         stopped = getattr(self, "_stopped_ids", None)
         if stopped is not None:
             stopped.discard(dev.id)
@@ -2588,6 +2763,7 @@ class Plugin(indigo.PluginBase):
 
     def deviceStopComm(self, dev):
         self.logger.debug(f"deviceStopComm: {dev.name}")
+        self._bound_cache = None            # the sign-in's bound set (N2)
         # First, so a poll or start thread still in flight for it writes
         # nothing more and puts back none of the records dropped below.
         stopped = getattr(self, "_stopped_ids", None)
@@ -2636,7 +2812,8 @@ class Plugin(indigo.PluginBase):
 
     def didDeviceCommPropertyChange(self, orig_dev, new_dev):
         old, new = orig_dev.pluginProps, new_dev.pluginProps
-        return any(str(old.get(k, "")) != str(new.get(k, "")) for k in self.RESTART_PROPS)
+        return any(restart_prop_value(old, k) != restart_prop_value(new, k)
+                   for k in self.RESTART_PROPS)
 
     # ---------------------------------------------------------------------------
     # Trigger lifecycle
@@ -2666,11 +2843,12 @@ class Plugin(indigo.PluginBase):
             for s in raw.split(","):
                 s = s.strip()
                 parts = s.split(".")
-                if len(parts) != 3 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+                if len(parts) != 3 or not octets_ok(parts):
                     errors["discovery_subnets"] = (
                         f"Invalid subnet '{s}'. Use three octets only, e.g. 192.168.1"
                     )
                     break
+        validate_other_prefs(values_dict, errors)
         return (len(errors) == 0), values_dict, errors
 
     def closedPrefsConfigUi(self, values_dict, user_cancelled):
@@ -2774,7 +2952,7 @@ class Plugin(indigo.PluginBase):
             errors["ip_address"] = label
         else:
             parts = ip.split(".")
-            if len(parts) != 4 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+            if len(parts) != 4 or not octets_ok(parts):
                 errors["ip_address"] = "Please enter a valid IPv4 address (e.g. 192.168.1.10)."
             else:
                 clash = self._address_clash(ip, values_dict, type_id, dev_id)
@@ -3252,7 +3430,7 @@ class Plugin(indigo.PluginBase):
                 self._sync_live_states(now)
                 if (now - self._price_checked) >= 60:
                     self._price_checked = now
-                    threading.Thread(target=self._update_price_light, daemon=True).start()
+                    self._start_price_light()
 
                 # Firmware notification once per day (if enabled)
                 if self.firmware_notify and (now - self.last_firmware_check) >= 86400:
@@ -3892,21 +4070,62 @@ class Plugin(indigo.PluginBase):
                               f'so nothing is removed there')
             return
         if found == mine:
-            self.logger.debug(f'[webhook] "{target.name}" answers at {src_ip} as well '
-                              f'as its stored address; its hooks there are kept')
+            # The device itself, sending from an address it is not stored at
+            # (AUDIT-P6a N4): move it there, every channel of it together, the
+            # way Discover does, so its events are accepted from now on.
+            self._follow_sender(target, src_ip, mine)
             return
         if not mine and not self._mac_stored_elsewhere(found, target):
             self.logger.debug(f'[webhook] "{target.name}" has no MAC stored and {found} '
                               f'at {src_ip} is no other device here; nothing removed')
             return
         key = (target.id, src_ip)
-        if key not in self._foreign_warned:
-            self._foreign_warned.add(key)
-            stored = target.pluginProps.get("ip_address", "").strip() or "no address"
-            log(f'[webhook] Ignored an event from {src_ip} for "{target.name}", which '
-                f'is at {stored}. That Shelly is carrying a webhook left over from an '
-                f'earlier address, so it is being removed.', level="WARNING")
-        self._remove_hooks_for(src_ip, target.id)
+        if key in self._foreign_warned:
+            self._remove_hooks_for(src_ip, target.id)
+            return
+        self._foreign_warned.add(key)
+        # Said once, after the attempt, with what it did (AUDIT-P6a N7): a
+        # removal can fail quietly, so the line never promises one.
+        removed = self._remove_hooks_for(src_ip, target.id, say=False)
+        stored  = target.pluginProps.get("ip_address", "").strip() or "no address"
+        outcome = (f"That Shelly carried {count_words(removed, 'webhook')} left over from "
+                   f"an earlier address, now removed." if removed else
+                   "That Shelly carries a webhook left over from an earlier address, which "
+                   "could not be removed now. It is tried again if that Shelly sends another.")
+        log(f'[webhook] Ignored an event from {src_ip} for "{target.name}", which '
+            f'is at {stored}. {outcome}', level="WARNING")
+
+    def _follow_sender(self, target, src_ip, mac):
+        """The device's own MAC was read at `src_ip`, a sender address it is
+        not stored at: store that address on every channel of the Shelly
+        (AUDIT-P6a N4), unless another device with a different MAC already
+        holds it or the plugin is stopping. Said once. The address change
+        restarts each device, and the restart points its webhooks."""
+        if _is_stopping(self) or not mac or not src_ip:
+            return
+        for other in indigo.devices.iter("self"):
+            if other.deviceTypeId in GATEWAY_CHILD_TYPES:
+                continue
+            if (other.pluginProps.get("ip_address", "").strip() == src_ip
+                    and normalise_mac(other.pluginProps.get("mac_address", "")) != mac):
+                self.logger.debug(f'[webhook] "{target.name}" sends from {src_ip}, which '
+                                  f'"{other.name}" holds; address left alone')
+                return
+        old   = target.pluginProps.get("ip_address", "").strip()
+        moved = []
+        for sib in self._devices_with_mac(mac, target):
+            if _is_stopping(self):
+                return
+            if sib.pluginProps.get("ip_address", "").strip() == src_ip:
+                continue
+            if self._update_props(sib, {"ip_address": src_ip}):
+                self._identity_cleared(sib)
+                self._mac_verified[sib.id] = time.time()
+                moved.append(sib.name)
+        if moved:
+            log(f"[webhook] {join_names(moved)} now {'sends' if len(moved) == 1 else 'send'} "
+                f"from {src_ip}, which answers with {'its' if len(moved) == 1 else 'their'} "
+                f"own MAC {mac}, so the address is updated from {old or 'none'}.")
 
     def _mac_stored_elsewhere(self, mac, dev):
         """True when another device of this plugin has this MAC stored."""
@@ -3919,16 +4138,18 @@ class Plugin(indigo.PluginBase):
                 return True
         return False
 
-    def _remove_hooks_for(self, ip, dev_id):
+    def _remove_hooks_for(self, ip, dev_id, say=True):
         """Delete every plugin webhook on the Shelly at `ip` that names dev_id.
         Only called once the MAC at `ip` has been read and found to be another
-        Shelly's (or the one mDNS announces there, for a deleted device)."""
+        Shelly's (or the one mDNS announces there, for a deleted device).
+        Returns how many were removed; `say` False leaves the line to the
+        caller."""
+        removed = 0
         try:
             if _is_stopping(self):
-                return
+                return 0
             resp = self._rget(f"http://{ip}/rpc/Webhook.List")
             resp.raise_for_status()
-            removed = 0
             for hook in (resp.json() or {}).get("hooks", []):
                 urls = hook.get("urls", [])
                 if urls and all(is_plugin_hook_url(u) and hook_dev_id(u) == dev_id
@@ -3937,11 +4158,12 @@ class Plugin(indigo.PluginBase):
                         break
                     if self._delete_hook(ip, hook.get("id"), f"device {dev_id}"):
                         removed += 1
-            if removed:
+            if removed and say:
                 log(f"[webhook] Removed {removed} stray webhook(s) for device "
                     f"{dev_id} from the Shelly at {ip}")
         except Exception as exc:
             self.logger.debug(f"[webhook] could not clean {ip} of device {dev_id}: {exc}")
+        return removed
 
     def _delete_hook(self, ip, hook_id, who):
         """Ask the Shelly at `ip` to delete one webhook. True only when it
@@ -5310,6 +5532,7 @@ class Plugin(indigo.PluginBase):
             if new == old:
                 return False
             cur.replacePluginPropsOnServer(new)
+            self._bound_cache = None        # an address may have moved (N2)
             return True
 
     def _store_ip(self, dev, ip):
@@ -5332,11 +5555,13 @@ class Plugin(indigo.PluginBase):
             return False
         self._identity_bad[dev_id]    = found_mac
         self._identity_bad_ip[dev_id] = ip
+        self._bound_cache = None            # a flag counts at once (N2)
         return True
 
     def _identity_cleared(self, dev):
         self._identity_bad.pop(dev.id, None)
         self._identity_bad_ip.pop(dev.id, None)
+        self._bound_cache = None            # a flag counts at once (N2)
         self._identity_warned = {k for k in self._identity_warned if k[0] != dev.id}
 
     def _command_ip(self, dev, what="command"):
@@ -5521,12 +5746,18 @@ class Plugin(indigo.PluginBase):
             self.logger.debug(f"[{dev.name}] relocate: {exc}")
 
     def _learn_mac(self, dev, ip):
-        """Record the MAC of a device that has none stored yet. Throttled."""
+        """Record the MAC of a device that has none stored yet. Throttled by
+        the answers only: a read that nothing answered is not stamped
+        (AUDIT-P6a N3), so a device off at start learns its MAC, and gets its
+        webhooks, the first time it answers rather than an interval later."""
         now = time.time()
         if (now - self._mac_verified.get(dev.id, 0)) < self.mac_verify_secs:
             return ""
+        found = self._read_device_mac(ip)
+        if found is None:
+            return ""                       # nothing answered: try again next time
         self._mac_verified[dev.id] = now
-        mac = normalise_mac(self._read_device_mac(ip))
+        mac = normalise_mac(found)
         if not mac:
             return ""
         holder = self._mac_held_elsewhere(dev, mac)
@@ -5665,19 +5896,25 @@ class Plugin(indigo.PluginBase):
             return None
 
     def _current_price(self):
-        """(pence, where it came from) for right now, or (None, "")."""
+        """(pence, where it came from) for right now, or (None, "").
+        A price that is not a finite number is no price (finding 65)."""
         now = datetime.now(timezone.utc)
-        spans = []
+        spans, unusable = [], []
         for ref in self.price_rates_vars:
-            spans += parse_rate_spans(self._variable_text(ref) or "")
+            spans += parse_rate_spans(self._variable_text(ref) or "", unusable)
+        self._price_rates_unusable = (unusable[0][:40].encode("ascii", "replace").decode()
+                                      if unusable else "")
         pence = price_now(spans, now)
         if pence is not None:
             return pence, "the rate list"
         raw = self._variable_text(self.price_now_var)
         try:
-            return (float(str(raw).strip()), "the price variable") if raw not in (None, "") else (None, "")
+            value = float(str(raw).strip()) if raw not in (None, "") else None
         except ValueError:
             return None, ""
+        if value is None or not math.isfinite(value):
+            return None, ""
+        return value, "the price variable"
 
     def _led_component(self, dev):
         """'pluguk_ui' / 'plugs_ui' when this device has an LED ring, else ""."""
@@ -5688,30 +5925,74 @@ class Plugin(indigo.PluginBase):
                 return comp
         return ""
 
+    def _start_price_light(self):
+        """The tick's once-a-minute start (findings 18, 65): a new pass only
+        when the last one has finished, so two can never colour or put back
+        the same ring at once. A pass still running skips this minute."""
+        if price_lock(self).locked():
+            self.logger.debug("price light: the last pass is still running, skipped")
+            return False
+        threading.Thread(target=self._update_price_light, daemon=True).start()
+        return True
+
     def _update_price_light(self):
         """Work out the price band and bring every opted-in ring up to date;
-        put a ring back as it was when its device opts out."""
+        put a ring back as it was when its device opts out. One pass at a
+        time: a second one started while this runs returns at once.
+
+        While the price is not known, an opted-in ring keeps its colour for
+        PRICE_STALE_SECS (a variable being rewritten, a gap of a minute), and
+        is then put back as its owner set it: no colour is better than the
+        colour of a rate that may have ended hours ago (finding 65). A plug
+        not opted in is never sent anything here unless it still holds a ring
+        this plugin coloured (it opted out), as before."""
+        lock = price_lock(self)
+        if not lock.acquire(blocking=False):
+            return
         try:
-            band = None
+            band, stale = None, False
+            now = time.time()
+            devs = [d for d in indigo.devices.iter("self")
+                    if d.deviceTypeId == "shellyRelay" and d.enabled]
+            wanted_ids = {d.id for d in devs
+                          if self.price_light_enabled
+                          and as_bool(d.pluginProps.get("price_light"), False)}
             if self.price_light_enabled:
                 pence, where = self._current_price()
+                say_price_problems(self, bool(wanted_ids))
                 band = price_band(pence, self.price_cheap_below, self.price_peak_above)
                 if band and band != self._price_band:
                     self._log_activity(f"Electricity is at the {band} rate now "
                                        f"({pence:.1f}p a unit, from {where})")
-                self._price_band, self._price_pence = band or self._price_band, pence
-            for dev in indigo.devices.iter("self"):
-                if dev.deviceTypeId != "shellyRelay" or not dev.enabled:
-                    continue
-                wanted = (self.price_light_enabled
-                          and as_bool(dev.pluginProps.get("price_light"), False))
+                if band:
+                    self._price_unknown_since = None
+                    self._price_band, self._price_pence = band, pence
+                else:
+                    since = getattr(self, "_price_unknown_since", None)
+                    if since is None:
+                        since = self._price_unknown_since = now
+                    stale = (now - since) >= PRICE_STALE_SECS
+                    if stale:
+                        self._price_band, self._price_pence = None, None
+            put_back = []
+            for dev in devs:
+                wanted = dev.id in wanted_ids
                 if wanted and band and self._led_applied.get(dev.id) != band:
                     if dev.states.get("deviceOnline", True):
                         self._show_price_band(dev, band)
+                elif wanted and stale and dev.pluginProps.get("led_original"):
+                    if dev.states.get("deviceOnline", True) and self._restore_led(dev):
+                        put_back.append(dev.name)
                 elif not wanted and dev.pluginProps.get("led_original"):
                     self._restore_led(dev)
+            if put_back:
+                log(f"The electricity price has not been known for "
+                    f"{PRICE_STALE_SECS // 60} minutes, so the LED ring on "
+                    f"{join_names(put_back)} is back as it was until it is.")
         except Exception as exc:
             self.logger.debug(f"price light: {exc}")
+        finally:
+            lock.release()
 
     def _led_set(self, ip, comp, leds):
         return self._rcommand(f"http://{ip}/rpc/{comp.upper()}.SetConfig",
@@ -5746,10 +6027,11 @@ class Plugin(indigo.PluginBase):
             self.logger.debug(f"[{dev.name}] LED ring not updated: {exc}")
 
     def _restore_led(self, dev):
+        """Put the ring back as it was. True once it is."""
         comp = self._led_component(dev)
         ip   = self._target_ip(dev)
         if not comp or not ip:
-            return
+            return False
         try:
             original = json.loads(dev.pluginProps.get("led_original") or "{}")
             if original:
@@ -5757,8 +6039,10 @@ class Plugin(indigo.PluginBase):
             self._update_props(dev, drop=("led_original",))
             self._led_applied.pop(dev.id, None)
             self._log_activity(f"[{dev.name}] LED ring put back as it was")
+            return True
         except Exception as exc:
             self.logger.debug(f"[{dev.name}] LED ring not restored: {exc}")
+            return False
 
     def menuPriceLightAllOn(self, values_dict=None, type_id=""):
         threading.Thread(target=self._set_price_light_all, args=(True,), daemon=True).start()
@@ -6614,6 +6898,9 @@ class Plugin(indigo.PluginBase):
             held = getattr(self, name, None)
             if held is not None:
                 held.pop(dev_id, None)
+        waiting = getattr(self, "_link_poll_waiting", None)
+        if waiting is not None:
+            waiting.discard(dev_id)
 
     def _link_live_for(self, dev, now=None):
         if dev.id in (getattr(self, "_link_wrong", None) or {}):
@@ -6755,6 +7042,9 @@ class Plugin(indigo.PluginBase):
                             break
                     if dev.deviceTypeId == "shellyRelay" and dev.id in self._link_status:
                         self._link_dirty[dev.id] = 0.0       # apply on the next tick
+                        waiting = getattr(self, "_link_poll_waiting", None)
+                        if waiting is not None:
+                            waiting.discard(dev.id)          # deltas apply over it now
                     else:
                         self._mark_online(dev, polled=False)
                 return True
@@ -6782,7 +7072,14 @@ class Plugin(indigo.PluginBase):
                                 self._link_applied.pop(dev.id, None)
                                 self._apply_relay_status(dev, dict(delta), polled=False)
                             else:
-                                self._link_dirty.setdefault(dev.id, now)
+                                # One poll until the full status arrives, not
+                                # one per delta window (AUDIT-P6a N6).
+                                waiting = getattr(self, "_link_poll_waiting", None)
+                                if waiting is None:
+                                    waiting = self._link_poll_waiting = set()
+                                if dev.id not in waiting:
+                                    waiting.add(dev.id)
+                                    self._link_dirty.setdefault(dev.id, now)
                             break
                         self._link_status[dev.id] = merge_status(self._link_status.get(dev.id), delta)
                         if dev.deviceTypeId == "shellyRelay" and "output" in delta:
@@ -7830,7 +8127,11 @@ class Plugin(indigo.PluginBase):
         if (not secure and https_hosts is not None
                 and resp.status_code in (301, 302, 303, 307, 308)
                 and str(resp.headers.get("Location", "")).startswith("https://")):
-            if host not in https_hosts:
+            # Remembered only for a bound address (AUDIT-P6a N5, finding 59):
+            # a probe of a host that is not ours follows this one redirect
+            # and leaves nothing behind.
+            bound = creds if creds is not None else self._is_bound_address(host)
+            if host not in https_hosts and bound:
                 https_hosts.add(host)
                 log(f"{host} only accepts HTTPS (Shelly enhanced security) - "
                     f"switching to HTTPS for this device")
@@ -7842,20 +8143,36 @@ class Plugin(indigo.PluginBase):
     def _is_bound_address(self, host):
         """True when `host` is the stored address of an enabled device of this
         plugin that is not flagged as having a different Shelly there. Only
-        asked when Shelly sign-in is configured."""
+        asked when Shelly sign-in is configured.
+
+        The set is kept for BOUND_SET_SECS (AUDIT-P6a N2) rather than walked
+        on every request, and dropped on a device start or
+        stop, a props write and an identity flag set or cleared, so a change
+        counts at once. A walk that fails is not kept, and binds nothing."""
         if not host:
             return False
+        return host in self._bound_addresses()
+
+    def _bound_addresses(self):
+        now  = time.time()
+        held = getattr(self, "_bound_cache", None)
+        if held is not None and 0 <= (now - held[0]) < BOUND_SET_SECS:
+            return held[1]
+        bound = set()
         try:
             for dev in indigo.devices.iter("self"):
                 if not getattr(dev, "enabled", True):
                     continue
-                if dev.pluginProps.get("ip_address", "").strip() != host:
-                    continue
-                if not self._identity_flagged(dev):
-                    return True
+                ip = dev.pluginProps.get("ip_address", "").strip()
+                if ip and not self._identity_flagged(dev):
+                    bound.add(ip)
         except Exception as exc:
-            self.logger.debug(f"bound address check for {host}: {exc}")
-        return False
+            self.logger.debug(f"bound address check: {exc}")
+            return frozenset()
+        bound = frozenset(bound)
+        self._bound_cache = (now, bound)
+        return bound
+
 
     # One retry for a command that could not reach the device (v3.20.0). The
     # IoT Wi-Fi here drops a packet now and then, and "failed to send off to
@@ -8522,7 +8839,7 @@ class Plugin(indigo.PluginBase):
                      "_link_wrong", "_started_ip", "_configure_locks",
                      "_switch_changed", "_poll_problem", "_led_applied",
                      "_link_status", "_link_dirty", "_link_applied")
-    _DEVICE_SETS  = ("_webhook_bad", "_restarted", "_unconfirmed")
+    _DEVICE_SETS  = ("_webhook_bad", "_restarted", "_unconfirmed", "_link_poll_waiting")
     # Sets of tuples whose first item is the device id.
     _DEVICE_KEYED = ("_identity_warned", "_learn_refused", "_foreign_warned",
                      "_switch_setting_warned")
@@ -9294,7 +9611,7 @@ class Plugin(indigo.PluginBase):
         """
         result = [("any", "Any Device")]
         for dev in sorted(indigo.devices.iter("self"), key=lambda d: d.name):
-            if dev.deviceTypeId == "shellyRelay" and dev.pluginProps.get("has_pm", False):
+            if dev.deviceTypeId == "shellyRelay" and dev.pluginProps.get("has_pm", True):
                 result.append((str(dev.id), dev.name))
         return result
 
@@ -9384,15 +9701,28 @@ class Plugin(indigo.PluginBase):
             n   += 1
         return name
 
-    def _is_cover_mode(self, ip):
+    def _is_cover_mode(self, ip, data=None, why=None):
         """Return True/False for a definitive answer, None when INCONCLUSIVE
         (v3.14 — a transient timeout on the flaky subnet used to read as
         'not cover mode' and permanently misclassify a 2PM as two relays;
-        discovery now skips the device this run and retries next time)."""
+        discovery now skips the device this run and retries next time).
+
+        The `profile` in the Shelly.GetDeviceInfo answer (`data`), which a
+        Shelly gives without its sign-in, settles it first. A Shelly with a
+        password answers the cover probe 401 or 403 when asked without it,
+        which is no answer at all (AUDIT-P6a N1): None, and "sign-in" is
+        added to `why` when it is a list."""
+        profile = (data or {}).get("profile") if isinstance(data, dict) else None
+        if isinstance(profile, str) and profile.strip():
+            return profile.strip().lower() == "cover"
         try:
             resp = self._rget(f"http://{ip}/rpc/Cover.GetStatus?id=0", timeout=2)
             if resp.status_code == 200:
                 return "state" in resp.json()
+            if resp.status_code in (401, 403):
+                if isinstance(why, list):
+                    why.append("sign-in")
+                return None    # it wants a password: unknown, not "no"
             return False   # answered, not a cover profile
         except Exception:
             return None    # unreachable — don't guess
@@ -9452,8 +9782,9 @@ class Plugin(indigo.PluginBase):
             multi = int(num_ch or 1) > 1
         except (TypeError, ValueError):
             multi = False
+        why = []
         if cover_mode == "probe":
-            cover_mode = (self._is_cover_mode(ip)
+            cover_mode = (self._is_cover_mode(ip, data, why)
                           if base_type == "shellyRelay" and multi else False)
         entry = {
             "mac":           mac,
@@ -9465,6 +9796,7 @@ class Plugin(indigo.PluginBase):
             "label":         str(label or ""),
             "specs":         channel_specs(label, has_pm, base_type, num_ch, cover_mode),
             "cover_unknown": cover_mode is None,
+            "needs_sign_in": "sign-in" in why,
             "seen":          time.time(),
         }
         with self._discovered_lock:
@@ -9692,7 +10024,9 @@ class Plugin(indigo.PluginBase):
             for entry in self._discovered_entries():
                 total = len(entry["specs"])
                 free  = sum(1 for s in entry["specs"] if channel_owner(entry, s, assigned) is None)
-                if entry.get("cover_unknown"):
+                if entry.get("needs_sign_in"):
+                    state = "has a password - add it by its address to use it"
+                elif entry.get("cover_unknown"):
                     state = "relay or blind mode unknown - Refresh to retry"
                 elif free:
                     state = f"{free} of {total} not in Indigo"
@@ -9838,6 +10172,11 @@ class Plugin(indigo.PluginBase):
             specs = []
             try:
                 cfg = self._rget(f"http://{ip}/rpc/Shelly.GetConfig", timeout=1)
+                if cfg.status_code in (401, 403):
+                    # A password: what it is cannot be read without the
+                    # sign-in, which goes only to a bound address (N1).
+                    say(f"[Discovery] {ip:<18} app={app or '(none)'} {SIGN_IN_NEEDED}")
+                    return None
                 if cfg.status_code == 200:
                     specs = detect_shelly_devices(data, list(cfg.json().keys()))
             except Exception:
@@ -9854,6 +10193,10 @@ class Plugin(indigo.PluginBase):
                     try:
                         sw = self._rget(f"http://{ip}/rpc/Switch.GetStatus?id=0",
                                         timeout=1)
+                        if sw.status_code in (401, 403):
+                            say(f"[Discovery] {ip:<18} app={app or '(none)'} "
+                                f"{SIGN_IN_NEEDED}")
+                            return None        # unknown, never "no meter"
                         if sw.status_code == 200 and "apower" in (sw.json() or {}):
                             has_pm = True
                     except Exception:
@@ -10011,11 +10354,15 @@ class Plugin(indigo.PluginBase):
                 # still get the cover-mode probe first: a multi-relay Shelly
                 # in cover profile becomes ONE cover device.
                 if num_ch > 1 and not em_3phase:
-                    cover_mode = (self._is_cover_mode(ip)
+                    why = []
+                    cover_mode = (self._is_cover_mode(ip, data, why)
                                   if base_type == "shellyRelay" else False)
                     if cover_mode is None:
-                        log(f"[Discovery] {ip:<18} cover-mode probe inconclusive "
-                            f"(device unreachable) -- skipped this run")
+                        if why:
+                            log(f"[Discovery] {ip:<18} {SIGN_IN_NEEDED}")
+                        else:
+                            log(f"[Discovery] {ip:<18} cover-mode probe inconclusive "
+                                f"(device unreachable) -- skipped this run")
                         skipped.append(ip)
                         continue
                     if cover_mode:

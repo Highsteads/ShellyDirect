@@ -5,7 +5,7 @@
 		<Label>Indigo Server IP:</Label>
 	</Field>
 	<Field id="hlpServerIp" type="label" fontSize="mini" alignWithControl="true">
-		<Label>IP address Shelly devices use to reach Indigo for webhook callbacks. Read from IndigoSecrets.INDIGO_SERVER_IP first; this field is a fallback.</Label>
+		<Label>IP address Shelly devices use to reach Indigo for webhook callbacks, such as 192.168.1.5. Read from IndigoSecrets.INDIGO_SERVER_IP first; this field is a fallback.</Label>
 	</Field>
 
 	<Field id="sep0" type="separator"/>
@@ -16,7 +16,7 @@
 	<Field id="hlpSubnet" type="label" fontSize="mini" alignWithControl="true">
 		<Label>First three octets only. Comma-separate multiple subnets for complex networks.
 Examples: 192.168.1    or    192.168.1, 192.168.10, 10.0.1
-Discovery scans .1 to .254 on each subnet. Read from IndigoSecrets.SHELLY_DISCOVERY_SUBNETS first; this field is a fallback. No default — set one or the other.</Label>
+Discovery scans .1 to .254 on each subnet. Read from IndigoSecrets.SHELLY_DISCOVERY_SUBNETS first; this field is a fallback. No default - set one or the other.</Label>
 	</Field>
 
 	<Field id="sep1" type="separator"/>
@@ -55,7 +55,7 @@ Read from IndigoSecrets.SHELLY_USERNAME / SHELLY_PASSWORD first; these fields ar
 		<Label>Webhook Listener Port:</Label>
 	</Field>
 	<Field id="hlpWebhookPort" type="label" fontSize="mini" alignWithControl="true">
-		<Label>TCP port the plugin listens on for device webhooks. Change only if another service already uses 8178, then reload the plugin (existing webhooks are re-pointed automatically).</Label>
+		<Label>TCP port the plugin listens on for device webhooks, from 1024 to 65535. Change only if another service already uses 8178, then reload the plugin (existing webhooks are re-pointed automatically). Blank means 8178.</Label>
 	</Field>
 
 	<Field id="live_connection" type="checkbox" defaultValue="true">
@@ -76,7 +76,7 @@ Read from IndigoSecrets.SHELLY_USERNAME / SHELLY_PASSWORD first; these fields ar
 		<Label>Battery Sensor Stale Threshold (hours):</Label>
 	</Field>
 	<Field id="hlpBatteryStale" type="label" fontSize="mini" alignWithControl="true">
-		<Label>Push-only battery sensors (H&amp;T, Smoke, Flood) report hourly or only on change. They are marked offline after this many quiet hours (mains devices use the minutes setting above). Default 12.</Label>
+		<Label>Push-only battery sensors (H&amp;T, Smoke, Flood) report hourly or only on change. They are marked offline after this many quiet hours. Mains devices use Offline Detection Threshold, further down. Default 12, minimum 1.</Label>
 	</Field>
 
 	<Field id="mac_verify_minutes" type="textfield" defaultValue="60">

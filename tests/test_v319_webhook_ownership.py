@@ -419,7 +419,9 @@ def test_a_redirect_to_https_is_followed_and_remembered(plugin_mod, monkeypatch)
 
     monkeypatch.setattr(plugin_mod.requests, "get", fake_get)
     monkeypatch.setattr(plugin_mod, "log", lambda *a, **k: None)
-    host = types.SimpleNamespace(timeout=3, shelly_user="", shelly_pass="", _https_hosts=set())
+    # One of our devices' addresses: only a bound host is remembered.
+    host = types.SimpleNamespace(timeout=3, shelly_user="", shelly_pass="", _https_hosts=set(),
+                                 _is_bound_address=lambda h: h == "192.168.1.5")
     r1 = plugin_mod.Plugin._rget(host, "http://192.168.1.5/rpc/Shelly.GetStatus")
     r2 = plugin_mod.Plugin._rget(host, "http://192.168.1.5/rpc/Shelly.GetStatus")
     assert r1.json() == {"ok": True} and r2.json() == {"ok": True}

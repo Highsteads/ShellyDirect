@@ -93,7 +93,7 @@
 
 	<!-- ── RGBW: built-in effects ───────────────────────────────── -->
 	<Action id="actionSetEffect" deviceFilter="self.shellyRGBW" uiPath="Advanced">
-		<Name>Set Light Effect</Name>
+		<Name>Set Light Effect (not supported)</Name>
 		<CallbackMethod>actionSetEffect</CallbackMethod>
 		<ConfigUI>
 			<Field id="effect" type="menu" defaultValue="0">
@@ -101,7 +101,7 @@
 				<List class="self" filter="self" method="getRGBWEffects"/>
 			</Field>
 			<Field id="hlp" type="label" fontSize="mini" alignWithControl="true">
-				<Label>Built-in animated effects on the Shelly Plus RGBW PM. Select Static to cancel any running effect.</Label>
+				<Label>Does nothing. The Shelly Plus RGBW PM and other Gen 2 and later Shellys have no way to start the built-in effects of the older models, so this action sends nothing and writes a warning in the Event Log. It is kept only so action groups made with an older version still load.</Label>
 			</Field>
 		</ConfigUI>
 	</Action>
