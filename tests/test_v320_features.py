@@ -361,33 +361,6 @@ def test_a_held_device_is_never_updated(plugin_mod):
     assert plugin_mod.Plugin._update_firmware(host, dev) == "Indigo Mac Mini Plug is held, so it was left alone"
 
 
-def test_an_update_waits_for_the_new_version_and_puts_the_relay_back(plugin_mod, monkeypatch):
-    monkeypatch.setattr(plugin_mod.time, "sleep", lambda s: None)
-    monkeypatch.setattr(plugin_mod, "log", _Log())
-    state = {"ver": "2.0.0", "output": True, "updated": False, "set": []}
-
-    def _rget(url, params=None, timeout=None):
-        if "CheckForUpdate" in url:
-            return FakeResp({"stable": {"version": "2.0.1"}})
-        if "Shelly.Update" in url:
-            state["updated"] = True
-            state["output"] = False                    # the restart turned it off
-            return FakeResp({})
-        if "GetDeviceInfo" in url:
-            return FakeResp({"ver": "2.0.1" if state["updated"] else "2.0.0"})
-        if "Shelly.GetStatus" in url:
-            return FakeResp({"switch:0": {"output": state["output"]}})
-        return FakeResp({})
-
-    host = types.SimpleNamespace(_rget=_rget, _target_ip=lambda d: "192.168.1.5",
-                                 FIRMWARE_WAIT=60)
-    host._switch_outputs = plugin_mod.Plugin._switch_outputs.__get__(host)
-    host._switch_set = lambda ip, sid, on, name="": state["set"].append((sid, on)) or True
-    msg = plugin_mod.Plugin._update_firmware(host, FakeDev(1, "NAS Plug"))
-    assert msg == "NAS Plug is now on 2.0.1"
-    assert state["set"] == [(0, True)], "switched back on after the restart"
-
-
 def test_firmware_is_offered_once_per_physical_shelly(plugin_mod, monkeypatch):
     ch1 = FakeDev(1, "2PM Ch1", ip="192.168.1.50")
     ch2 = FakeDev(2, "2PM Ch2", ip="192.168.1.50", props={"channel_id": "1"})

@@ -189,7 +189,7 @@ These have their own page: [BLU buttons and sensors](blu-devices.md).
 
 ## Extra readings
 
-Each Shelly reports more than the states above — its Wi-Fi signal, which access point it is connected to, how long since it last restarted, whether a firmware update is waiting, and so on. The plugin adds these to the device as extra states the first time it sees them, so they are there for triggers and control pages without a plugin update. The **Detail Sweep** setting on each device says how often the slower ones are read.
+Each Shelly reports more than the states above — its Wi-Fi signal, which access point it is connected to, how long since it last restarted, whether a newer firmware is waiting (see [Firmware updates](firmware.md)), and so on. The plugin adds these to the device as extra states the first time it sees them, so they are there for triggers and control pages without a plugin update. The **Detail Sweep** setting on each device says how often the slower ones are read.
 
 Three of these extra states are easy to misread. They describe links the **Shelly** makes outwards by itself, and say nothing about Indigo's connection to it:
 

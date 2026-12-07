@@ -14,8 +14,8 @@ These are under **Plugins → Shelly Direct**. The ones that talk to every Shell
 | **Show mDNS Discovered Shellys** | Lists every Shelly announcing itself on your network, with its MAC address, its current address and the Indigo device it matches. A device whose stored address is out of date is marked as such. |
 | **Accept Replaced Shellys** | For a Shelly you have swapped for a new one at the same address. Each device showing "wrong device at" in the log takes on the new Shelly, keeping its name, triggers and control pages. It will not do so if the new Shelly is not answering, or if the old one is still on the network at another address. See [Troubleshooting](troubleshooting.md). |
 | **Device Health Summary** | Writes a table of every device — its address, kind, whether it is online, whether Indigo's live connection to it is up (a dash for a device that never has one), its firmware version, and when it was last heard from. |
-| **Check Firmware Versions** | Asks every Shelly whether a firmware update is waiting, and says for each. |
-| **Update Firmware on All Devices** | Updates every Shelly in turn, skipping any with **Hold Firmware** ticked. See [Firmware updates](firmware.md). |
+| **Check Firmware Versions** | Asks every Shelly to look for a stable firmware update now, and says for each whether one is waiting, none is, or the check failed. |
+| **Update Firmware on All Devices** | Updates every Shelly in turn, skipping any that has **Hold Firmware** ticked on one of its devices. See [Firmware updates](firmware.md). |
 | **Show BLU Devices on Gateways** | Lists every BLU device paired with each of your gateway Shellys, with the number to put in **BTHome Device ID** and what it reports. See [BLU buttons and sensors](blu-devices.md). |
 | **Show Electricity Price on All Plugs** | Ticks **Show Electricity Price on LED Ring** on every plug that has an LED ring. See [The price light](price-light.md). |
 | **Stop Showing Electricity Price on Plugs** | Unticks it on every plug and puts the rings back as they were. |

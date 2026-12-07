@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4)
-# Date:        07-12-2026 19:48
-# Version:     4.5.4
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5)
+# Date:        07-12-2026 20:19
+# Version:     4.5.5
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -440,6 +440,128 @@ def short_name_list(names, limit=4):
     rest = len(names) - limit
     word = _NUMBER_WORDS[rest] if rest < len(_NUMBER_WORDS) else str(rest)
     return ", ".join(names[:limit]) + f" and {word} more"
+
+
+# ---------------------------------------------------------------------------
+# Firmware versions
+#
+# A Shelly keeps what its own daily look at Shelly's servers found in
+# sys.available_updates: {} when nothing is offered, {"beta": {...}} when only
+# a beta is, {"stable": {"version": "2.3.0"}} for a release. The block alone
+# does not mean an update is waiting. Only a stable version strictly newer
+# than the one the device runs counts, and the two are compared as numbers.
+# ---------------------------------------------------------------------------
+_PLAIN_VERSION = re.compile(r"\d{1,9}(?:\.\d{1,9}){0,7}")
+
+
+def firmware_version_key(text):
+    """'2.10.0' -> (2, 10, 0). None for anything that is not plain dotted
+    numbers (a beta tag, text, nothing at all), so that such a version is
+    never ranked by guesswork."""
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
+    if not _PLAIN_VERSION.fullmatch(text):
+        return None
+    return tuple(int(part) for part in text.split("."))
+
+
+def firmware_is_newer(offered, running):
+    """True only when both are plain versions and `offered` is the greater,
+    number by number: 2.10.0 is newer than 2.9.0, 2.2.0 is not newer than
+    2.2.0, and 2.0.3 is not newer than 2.2.0."""
+    new, old = firmware_version_key(offered), firmware_version_key(running)
+    if new is None or old is None:
+        return False
+    width = max(len(new), len(old))
+    return (new + (0,) * (width - len(new))) > (old + (0,) * (width - len(old)))
+
+
+def firmware_offer(available_updates, running):
+    """What sys.available_updates offers a device that runs `running`.
+
+    The stable version, when it is strictly newer. "" when nothing newer is
+    offered: no stable entry (an empty block, or a beta alone), a stable
+    version that is not newer, or one that is not plain numbers. None when
+    it cannot be decided: the block is missing, or a stable version is
+    listed and the running version is not known. A beta never counts."""
+    if not isinstance(available_updates, dict):
+        return None
+    stable  = available_updates.get("stable")
+    version = stable.get("version") if isinstance(stable, dict) else None
+    if firmware_version_key(version) is None:
+        return ""
+    if firmware_version_key(running) is None:
+        return None
+    return version.strip() if firmware_is_newer(version, running) else ""
+
+
+def rpc_refusal(body):
+    """The message of a Shelly RPC error body ({"code": ..., "message": ...}),
+    or "" when the body is not one. A refusal can arrive with HTTP 200."""
+    if isinstance(body, dict) and "code" in body:
+        return str(body.get("message") or f"error {body.get('code')}")
+    return ""
+
+
+def firmware_box_key(props):
+    """A stable name for one physical Shelly: its MAC, or its address when
+    no MAC is stored yet."""
+    mac = normalise_mac(props.get("mac_address", ""))
+    return mac or f"ip:{str(props.get('ip_address', '') or '').strip()}"
+
+
+def parse_announced_firmware(raw):
+    """{box key: version} from the saved text, or {} when it is not that."""
+    try:
+        data = json.loads(raw) if isinstance(raw, str) and raw else {}
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, str)}
+
+
+FIRMWARE_NOTICE_MAX = 1024     # Pushover cuts a longer message without saying so
+
+
+def firmware_notice(waiting, limit=FIRMWARE_NOTICE_MAX):
+    """(title, body) of the new-firmware notice, written for a person.
+
+    `waiting` is a list of (device name, running version, offered version).
+    Devices are grouped by the version offered. When the names would take
+    the body past `limit`, each list is cut to its first few names and a
+    count of the rest."""
+    groups = {}
+    for name, running, offered in waiting:
+        groups.setdefault(offered, []).append((str(name), running))
+    ordered = sorted(groups, key=lambda v: (firmware_version_key(v) or (), v))
+    total   = sum(len(members) for members in groups.values())
+    title   = f"New Shelly firmware for {count_words(total, 'device')}"
+    several = len(ordered) > 1
+    ending  = (f" To install {'them' if several else 'it'}, use Plugins, Shelly Direct, "
+               f"Update Firmware on All Devices. This notice is not repeated.")
+
+    def _body(cut):
+        lines = []
+        for offered in ordered:
+            members = sorted(groups[offered], key=lambda member: member[0])
+            names   = [name for name, _run in members]
+            runs    = {str(run or "") for _name, run in members}
+            verb    = "is" if len(names) == 1 else "are"
+            on      = (f"on {next(iter(runs))}" if len(runs) == 1 and "" not in runs
+                       else "on an older version" if len(names) == 1
+                       else "on older versions")
+            listed  = join_names(names) if cut is None else short_name_list(names, cut)
+            lines.append(f"Firmware {offered} is ready for {listed}, which {verb} {on}.")
+        return " ".join(lines) + ending
+
+    body = _body(None)
+    for cut in (12, 8, 6, 4, 3, 2, 1):
+        if len(body) <= limit:
+            break
+        body = _body(cut)
+    return title, body[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -1603,6 +1725,9 @@ class Plugin(indigo.PluginBase):
         self._price_band       = None
         self._price_pence      = None
         self._firmware_busy    = threading.Lock()
+        self._fw_running       = {}   # {ip: (ts asked, version)} the firmware each Shelly runs
+        self._fw_announced     = None # {box key: version} already announced; read on first use
+        self._switch_cmd_at    = {}   # {(ip, switch id): time.monotonic() of the last Switch.Set}
         self._obj_names        = {}   # {gateway ip: {obj_id: name}} BTHome object names
 
         # ── v4.0.0 live connection ──────────────────────────────────────────
@@ -2407,10 +2532,8 @@ class Plugin(indigo.PluginBase):
         for dev in self._firmware_candidates():
             ip = dev.pluginProps.get("ip_address", "").strip()
             try:
-                resp = self._rget(f"http://{ip}/rpc/Shelly.CheckForUpdate")
-                resp.raise_for_status()
-                stable = resp.json().get("stable", {})
-                msg    = f"update available: {stable.get('version','?')}" if stable else "up to date"
+                target = self._ask_for_update(ip)
+                msg    = f"update available: {target}" if target else "up to date"
                 log(f'[{dev.name}] ({ip}) firmware {msg}')
             except Exception as exc:
                 log(f'[{dev.name}] ({ip}) firmware check failed: {exc}', level="WARNING")
@@ -3709,36 +3832,72 @@ class Plugin(indigo.PluginBase):
     # Firmware daily notification
     # ---------------------------------------------------------------------------
 
+    def _announced_firmware(self):
+        """{box key: version} of what the notice has already said. Kept in
+        pluginPrefs, as lastEnergyDate is, so that a plugin restart does not
+        say it all again."""
+        known = getattr(self, "_fw_announced", None)
+        if known is None:
+            known = parse_announced_firmware(self.pluginPrefs.get("firmwareAnnounced", ""))
+            self._fw_announced = known
+        return known
+
+    def _remember_announced(self, pairs):
+        """Record (box key, version) pairs as said, and drop the record of any
+        Shelly that no longer has a device here."""
+        known = self._announced_firmware()
+        known.update(pairs)
+        try:
+            live = {firmware_box_key(d.pluginProps) for d in indigo.devices.iter("self")}
+            for key in [k for k in known if k not in live]:
+                del known[key]
+        except Exception as exc:
+            self.logger.debug(f"announced firmware not pruned: {exc}")
+        try:
+            self.pluginPrefs["firmwareAnnounced"] = json.dumps(known, sort_keys=True)
+        except Exception as exc:
+            self.logger.debug(f"announced firmware not saved: {exc}")
+
     def _firmware_daily_check(self):
-        """Once a day: say, in words, which devices have new firmware waiting.
-        v3.20.0: written for a person (the notification rule), one device per
-        physical Shelly, and it says how to install it."""
-        waiting = {}                       # version -> [device names]
-        for dev in self._firmware_candidates():
+        """Say which devices have newer stable firmware waiting: once for each
+        device and version, not once a day and not once a plugin start.
+
+        Nothing here makes a Shelly ask Shelly's servers. It reads what each
+        Shelly already holds (sys.available_updates, which the Shelly brings
+        up to date itself every 24 hours) and compares the stable version
+        with the one the device runs. A beta never counts, and a Shelly with
+        Hold Firmware ticked on any of its devices is left out altogether:
+        its update is not going to be installed, so there is nothing to say.
+        """
+        waiting = []                       # (box key, name, running, offered)
+        for dev in self._firmware_candidates(include_held=False):
+            if _is_stopping(self):
+                return
+            if getattr(self, "_identity_bad", {}).get(dev.id):
+                continue                   # some other Shelly answers at that address
             ip = dev.pluginProps.get("ip_address", "").strip()
             try:
-                resp = self._rget(f"http://{ip}/rpc/Shelly.CheckForUpdate", timeout=3)
-                if resp.status_code == 200:
-                    ver = ((resp.json() or {}).get("stable") or {}).get("version")
-                    if ver:
-                        waiting.setdefault(ver, []).append(dev.name)
-            except Exception:
-                pass
+                resp = self._rget(f"http://{ip}/rpc/Shelly.GetStatus", timeout=3)
+                resp.raise_for_status()
+                sysblk  = (resp.json() or {}).get("sys") or {}
+                offered = self._firmware_offered(ip, sysblk)
+                if offered:
+                    waiting.append((firmware_box_key(dev.pluginProps), dev.name,
+                                    self._running_version(ip, sysblk.get("uptime")), offered))
+            except Exception as exc:
+                self.logger.debug(f"[{dev.name}] firmware check skipped: {exc}")
 
-        if not waiting:
-            self.logger.debug("Firmware daily check: all devices up to date")
+        known = self._announced_firmware()
+        fresh = [w for w in waiting if known.get(w[0]) != w[3]]
+        if not fresh or _is_stopping(self):
+            self.logger.debug(f"Firmware check: nothing new to say "
+                              f"({len(waiting)} waiting, all announced before)")
             return
 
-        total = sum(len(v) for v in waiting.values())
-        lines = []
-        for ver, names in sorted(waiting.items()):
-            verb = "is" if len(names) == 1 else "are"
-            lines.append(f"Firmware {ver} is ready for {join_names(names)}, which "
-                         f"{verb} on an older version.")
-        body = (" ".join(lines) + " To install it, use Plugins, Shelly Direct, "
-                "Update Firmware on All Devices. Devices marked Hold Firmware are skipped.")
-        title = (f"New Shelly firmware for {count_words(total, 'device')}")
+        title, body = firmware_notice([(name, running, offered)
+                                       for _key, name, running, offered in fresh])
         log(f"{title}. {body}")
+        self._remember_announced({key: offered for key, _n, _r, offered in fresh})
 
         # Send via Pushover if plugin is available
         try:
@@ -3746,7 +3905,7 @@ class Plugin(indigo.PluginBase):
             if po and po.isEnabled():
                 po.executeAction("send", props={
                     "msgTitle":    title,
-                    "msgBody":     body[:1024],
+                    "msgBody":     body,
                     "msgPriority": "0",
                 })
         except Exception:
@@ -4286,10 +4445,31 @@ class Plugin(indigo.PluginBase):
     # Firmware updates from Indigo (v3.20.0)
     # ---------------------------------------------------------------------------
 
-    FIRMWARE_WAIT = 300       # seconds to wait for a device to come back updated
+    FIRMWARE_WAIT        = 300    # seconds to wait for a device to come back updated
+    FIRMWARE_VERSION_AGE = 21600  # seconds a running version is believed before it is read again
 
-    def _firmware_candidates(self):
-        """One device per physical Shelly (channels share a box), mains only."""
+    def _box_devices(self, ip):
+        """Every Indigo device that is a channel of the Shelly at this address.
+        BLU devices store their gateway's address and are no part of it."""
+        if not ip:
+            return []
+        return [d for d in indigo.devices.iter("self")
+                if d.deviceTypeId not in GATEWAY_CHILD_TYPES
+                and d.pluginProps.get("ip_address", "").strip() == ip]
+
+    def _firmware_held(self, dev):
+        """Hold Firmware is ticked on an Indigo device, but an update restarts
+        the whole Shelly. A Shelly with several channels is held when any of
+        its devices is, enabled or not."""
+        if as_bool(dev.pluginProps.get("hold_firmware"), False):
+            return True
+        ip = dev.pluginProps.get("ip_address", "").strip()
+        return any(as_bool(d.pluginProps.get("hold_firmware"), False)
+                   for d in self._box_devices(ip))
+
+    def _firmware_candidates(self, include_held=True):
+        """One device per physical Shelly (channels share a box), mains only.
+        include_held=False leaves out every Shelly that is held."""
         seen, out = set(), []
         for dev in sorted(indigo.devices.iter("self"), key=lambda d: d.name):
             if (not dev.enabled or dev.deviceTypeId in GATEWAY_CHILD_TYPES
@@ -4299,64 +4479,290 @@ class Plugin(indigo.PluginBase):
             if not ip or ip in seen:
                 continue
             seen.add(ip)
+            if not include_held and self._firmware_held(dev):
+                continue
             out.append(dev)
         return out
 
-    def _switch_outputs(self, ip):
-        """{switch id: output} for every switch on the Shelly, or {}."""
+    # ── which firmware a Shelly runs, and whether a newer one is waiting ─────
+
+    def _forget_running_version(self, ip):
+        cache = getattr(self, "_fw_running", None)
+        if cache is not None:
+            cache.pop(ip, None)
+
+    def _running_version(self, ip, uptime=None):
+        """The firmware version the Shelly at this address runs (the `ver` of
+        Shelly.GetDeviceInfo), or None when it could not be read.
+
+        Remembered for each Shelly, because it changes only when the Shelly
+        restarts. It is read again when `uptime` (seconds since the Shelly
+        started, from sys.uptime) shows a restart since it was last read,
+        after FIRMWARE_VERSION_AGE, after an update from here, and when the
+        device comes back online. A failed read is never remembered."""
+        cache = getattr(self, "_fw_running", None)
+        if cache is None:
+            cache = self._fw_running = {}
+        now = time.time()
+        hit = cache.get(ip)
+        if hit and 0 <= (now - hit[0]) < self.FIRMWARE_VERSION_AGE:
+            known_uptime = isinstance(uptime, (int, float)) and not isinstance(uptime, bool)
+            if not known_uptime or (now - uptime) < hit[0]:
+                return hit[1]
+        try:
+            resp = self._rget(f"http://{ip}/rpc/Shelly.GetDeviceInfo", timeout=3)
+            resp.raise_for_status()
+            ver = (resp.json() or {}).get("ver")
+        except Exception as exc:
+            self.logger.debug(f"running firmware of {ip}: {exc}")
+            ver = None
+        if not isinstance(ver, str) or not ver.strip():
+            cache.pop(ip, None)
+            return None
+        cache[ip] = (now, ver.strip())
+        return ver.strip()
+
+    def _firmware_offered(self, ip, sysblk):
+        """firmware_offer() for the Shelly at this address, from the `sys`
+        block of its Shelly.GetStatus. The running version is asked for only
+        when a stable version is listed at all, which is the only time the
+        answer turns on it."""
+        updates = sysblk.get("available_updates") if isinstance(sysblk, dict) else None
+        offered = firmware_offer(updates, None)
+        if offered is None and isinstance(updates, dict):
+            offered = firmware_offer(updates, self._running_version(ip, sysblk.get("uptime")))
+        return offered
+
+    @staticmethod
+    def _firmware_state_writes(dev, offered):
+        """What sysUpdateAvailable and sysUpdateVersion need, as (new, changed).
+
+        `changed` is the batch for the states the device already has, holding
+        only those that differ from what it shows now (the version is blank
+        when nothing newer is waiting). `new` holds the fields for states it
+        does not have yet, for the dynamic-state path to bring into being.
+        That path types a state from its first value, so a blank version
+        creates nothing."""
+        wanted = (("sys_update_available", "sysUpdateAvailable", bool(offered)),
+                  ("sys_update_version",   "sysUpdateVersion",   offered))
+        new, changed = {}, []
+        for raw, key, value in wanted:
+            if key not in dev.states:
+                if value != "":
+                    new[raw] = value
+            elif dev.states[key] != value:
+                changed.append({"key": key, "value": value})
+        return new, changed
+
+    # ── the hand-started update ──────────────────────────────────────────────
+
+    def _ask_for_update(self, ip):
+        """Shelly.CheckForUpdate: the stable version the Shelly is offered, or
+        "" for none. It makes the Shelly ask Shelly's servers, so it is only
+        ever called from something a person started. Raises when the check
+        failed or was refused, so a failure is never read as up to date."""
+        resp = self._rget(f"http://{ip}/rpc/Shelly.CheckForUpdate")
+        resp.raise_for_status()
+        info = resp.json()
+        if not isinstance(info, dict):
+            raise RuntimeError("its answer could not be read")
+        refused = rpc_refusal(info)
+        if refused:
+            raise RuntimeError(refused)
+        stable  = info.get("stable")
+        version = stable.get("version") if isinstance(stable, dict) else None
+        return version.strip() if isinstance(version, str) else ""
+
+    def _switch_snapshot(self, ip):
+        """{switch id: {"output": bool, "timer": bool}} for every switch on the
+        Shelly ({} when it has none), or None when that could not be read.
+        `timer` is True while one of the device's own timers is running."""
         try:
             resp = self._rget(f"http://{ip}/rpc/Shelly.GetStatus")
-            data = resp.json() or {}
-        except Exception:
-            return {}
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            self.logger.debug(f"outputs of {ip}: {exc}")
+            return None
+        # Every Gen2+ status carries `sys`. Without it this is not a status,
+        # and an empty answer must not be read as "no switches".
+        if not isinstance(data, dict) or not isinstance(data.get("sys"), dict):
+            return None
         out = {}
         for key, val in data.items():
-            if key.startswith("switch:") and isinstance(val, dict) and "output" in val:
-                out[int(key.split(":")[1])] = bool(val["output"])
+            if not key.startswith("switch:"):
+                continue
+            sid = key.split(":", 1)[1]
+            if not isinstance(val, dict) or not isinstance(val.get("output"), bool) \
+               or not sid.isdigit():
+                return None
+            out[int(sid)] = {"output": val["output"],
+                             "timer":  (val.get("timer_started_at") is not None
+                                        or val.get("timer_duration") is not None)}
         return out
 
-    def _update_firmware(self, dev):
-        """Install the stable update on one device. Returns a sentence."""
-        if as_bool(dev.pluginProps.get("hold_firmware"), False):
-            return f"{dev.name} is held, so it was left alone"
-        ip = self._target_ip(dev)
-        if not ip:
-            return f"{dev.name} could not be reached"
+    def _put_back_refusal(self, ip, sid, was, snap, snap_at):
+        """Why an output that reads different after an update must be left as
+        it is, or "" when it may be put back. Every answer but "" means no
+        command is sent."""
+        if snap.get("timer"):
+            return "one of its own timers was running when the update started"
+        if not was:
+            try:
+                locked = any(as_bool(d.pluginProps.get("lock_off"), False)
+                             and self._pref_int(d.pluginProps, "channel_id", 0) == sid
+                             for d in self._box_devices(ip))
+            except Exception as exc:
+                self.logger.debug(f"Lock Off of {ip} switch {sid}: {exc}")
+                return "whether Lock Off is ticked could not be read"
+            if locked:
+                return "Lock Off is ticked, so Indigo never switches it off"
         try:
-            info = self._rget(f"http://{ip}/rpc/Shelly.CheckForUpdate").json() or {}
-            target = (info.get("stable") or {}).get("version")
+            resp = self._rget(f"http://{ip}/rpc/Switch.GetConfig", params={"id": sid})
+            resp.raise_for_status()
+            cfg = resp.json()
+        except Exception as exc:
+            self.logger.debug(f"switch {sid} settings of {ip}: {exc}")
+            cfg = None
+        if (not isinstance(cfg, dict) or not isinstance(cfg.get("auto_off"), bool)
+                or not isinstance(cfg.get("auto_on"), bool)):
+            return "its settings could not be read, so it may be a relay that switches itself back"
+        if cfg["auto_off"] or cfg["auto_on"]:
+            return "it is set on the device to switch itself back after a time"
+        sent_at = getattr(self, "_switch_cmd_at", {}).get((ip, sid))
+        if sent_at is not None and sent_at >= snap_at:
+            return "Indigo sent it a command while it was updating"
+        if _is_stopping(self):
+            return "the plugin is stopping"
+        return ""
+
+    def _put_back_outputs(self, dev, ip, before, snap_at):
+        """After an update's restart, put each output back to what it was,
+        where that is safe, and return one line saying what was put back and
+        what was left alone and why ("" when nothing had changed).
+
+        The restart can change an output (a Shelly set to come back on, or
+        off, after a restart). But a snapshot is only a moment: a door or
+        gate pulse caught while on must never be sent again, and a command
+        Indigo sent since must not be undone. So an output is put back only
+        when _put_back_refusal finds no reason against it, and then once,
+        through _switch_set, which never sends a command twice."""
+        if not before:
+            return ""
+        after = self._switch_snapshot(ip)
+        if after is None:
+            return ("Its outputs could not be read after the update, so nothing "
+                    "was switched back.")
+        parts = []
+        for sid in sorted(before):
+            what = "it" if len(before) == 1 else f"output {sid}"
+            was  = before[sid]["output"]
+            if sid not in after or after[sid]["output"] == was:
+                continue
+            now_word, was_word = ("on", "off") if not was else ("off", "on")
+            why = self._put_back_refusal(ip, sid, was, before[sid], snap_at)
+            if why:
+                parts.append(f"The restart left {what} {now_word}, and it was {was_word} "
+                             f"before the update. It was not switched back, because {why}.")
+                continue
+            sent = self._switch_set(ip, sid, was, dev.name)
+            if sent:
+                parts.append(f"The restart switched {what} {now_word}, and it was {was_word} "
+                             f"before the update, so it was switched back {was_word}.")
+            elif sent is REPLY_LOST:
+                parts.append(f"The restart switched {what} {now_word}, and no reply came "
+                             f"back to the command to switch it back {was_word}, so it "
+                             f"may still be {now_word}.")
+            else:
+                parts.append(f"The restart switched {what} {now_word}, and it could not "
+                             f"be switched back {was_word}.")
+        return " ".join(parts)
+
+    def _update_firmware(self, dev):
+        """Install the stable update on one device. Returns a sentence.
+
+        Only ever called from something a person started (the Update Firmware
+        action, or Update Firmware on All Devices)."""
+        try:
+            if (as_bool(dev.pluginProps.get("hold_firmware"), False)
+                    or self._firmware_held(dev)):
+                return f"{dev.name} is held, so it was left alone"
+            if _is_stopping(self):
+                return f"{dev.name} was not updated, because the plugin is stopping"
+            ip = self._target_ip(dev)
+            if not ip:
+                return f"{dev.name} could not be reached"
+            try:
+                target = self._ask_for_update(ip)
+            except Exception as exc:
+                return (f"{dev.name} could not be checked for an update ({exc}), "
+                        f"so nothing was installed")
             if not target:
                 return f"{dev.name} is already up to date"
-            before = self._switch_outputs(ip)
-            resp = self._rget(f"http://{ip}/rpc/Shelly.Update", params={"stage": "stable"})
-            resp.raise_for_status()
+            self._forget_running_version(ip)
+            running = self._running_version(ip)
+            if running is None:
+                return (f"{dev.name} was not updated, because the version it runs "
+                        f"could not be read")
+            if (firmware_version_key(target) is not None
+                    and firmware_version_key(running) is not None
+                    and not firmware_is_newer(target, running)):
+                return f"{dev.name} is already up to date"
+            snap_at = time.monotonic()
+            before  = self._switch_snapshot(ip)
+            if before is None:
+                return (f"{dev.name} was not updated, because its outputs could not be "
+                        f"read first and so could not have been put back afterwards")
+        except Exception as exc:
+            return f"{dev.name} could not be updated ({exc})"
+        try:
+            try:
+                resp = self._rget(f"http://{ip}/rpc/Shelly.Update", params={"stage": "stable"})
+            except Exception as exc:
+                if request_never_sent(exc):
+                    return f"{dev.name} could not be updated ({exc})"
+                # No reply, but the request may have arrived and the update
+                # may be running: wait and judge by the version read back.
+                self.logger.debug(f"[{dev.name}] no reply to Shelly.Update: {exc}")
+            else:
+                resp.raise_for_status()
+                try:
+                    refused = rpc_refusal(resp.json())
+                except ValueError:
+                    refused = ""                 # an empty answer is the usual one
+                if refused:
+                    return f"{dev.name} could not be updated ({refused})"
             log(f"[{dev.name}] installing firmware {target}; it will restart")
             deadline = time.time() + self.FIRMWARE_WAIT
             ver = None
             while time.time() < deadline:
                 time.sleep(10)
+                if _is_stopping(self):
+                    return f"{dev.name} was still updating when the plugin stopped"
                 try:
                     ver = (self._rget(f"http://{ip}/rpc/Shelly.GetDeviceInfo", timeout=3)
                            .json() or {}).get("ver")
                 except Exception:
+                    ver = None                   # the last read decides, not an older one
                     continue
                 if ver == target:
                     break
+            minutes = count_words(self.FIRMWARE_WAIT // 60, "minute")
+            if ver == running:
+                return (f"{dev.name} is still on {running}: the Shelly took the request "
+                        f"to update to {target} but had not installed it after {minutes}")
             if ver != target:
-                return (f"{dev.name} did not come back on {target} within "
-                        f"{self.FIRMWARE_WAIT // 60} minutes")
-            after = self._switch_outputs(ip)
-            put_back = []
-            for sid, was in before.items():
-                if after.get(sid) is not None and after[sid] != was:
-                    if self._switch_set(ip, sid, was, dev.name):
-                        put_back.append(sid)
-            if put_back:
-                log(f"[{dev.name}] the restart switched it {'on' if not before[put_back[0]] else 'off'}; "
-                    f"switched it back", level="WARNING")
+                if ver:
+                    return f"{dev.name} came back on {ver}, not on {target}"
+                return f"{dev.name} did not come back on {target} within {minutes}"
+            note = self._put_back_outputs(dev, ip, before, snap_at)
+            if note:
+                log(f"[{dev.name}] {note}", level="WARNING")
             return f"{dev.name} is now on {target}"
         except Exception as exc:
             return f"{dev.name} could not be updated ({exc})"
+        finally:
+            self._forget_running_version(ip)
 
     def actionUpdateFirmware(self, action):
         try:
@@ -4385,6 +4791,10 @@ class Plugin(indigo.PluginBase):
             dev = indigo.devices[action.deviceId]
         except KeyError:
             return
+        if dev.deviceTypeId in GATEWAY_CHILD_TYPES or dev.deviceTypeId in PUSH_ONLY_TYPES:
+            log(f"[{dev.name}] has no firmware that is updated from here, so there is "
+                f"nothing to hold", level="WARNING")
+            return
         hold = as_bool(action.props.get("hold"), True)
         if as_bool(dev.pluginProps.get("hold_firmware"), False) != hold:
             with self._props_lock:
@@ -4403,7 +4813,11 @@ class Plugin(indigo.PluginBase):
                 devs = self._firmware_candidates()
                 log(f"Updating firmware on {count_words(len(devs), 'Shelly', 'Shellys')}, "
                     f"one at a time ...")
-                results = [self._update_firmware(dev) for dev in devs]
+                results = []
+                for dev in devs:
+                    if _is_stopping(self):
+                        return
+                    results.append(self._update_firmware(dev))
                 done = [r for r in results if " is now on " in r]
                 log(f"Firmware update finished: {count_words(len(done), 'device')} updated. "
                     + " ".join(r[:1].upper() + r[1:] + "." for r in results))
@@ -5221,18 +5635,29 @@ class Plugin(indigo.PluginBase):
         for k in self._DETAIL_SYS:
             if sysblk.get(k) is not None:
                 fields[f"sys_{k}"] = sysblk[k]
-        updates = sysblk.get("available_updates") or {}
-        fields["sys_update_available"] = bool(updates)
-        stable = (updates.get("stable") or {}).get("version")
-        if stable:
-            fields["sys_update_version"] = stable
         for k in self._DETAIL_LINK:
             blk = data.get(k)
             if isinstance(blk, dict) and "connected" in blk:
                 fields[f"{k}_connected"] = bool(blk["connected"])
 
+        # Whether newer firmware is waiting. None means it cannot be said
+        # (no such block, or the running version could not be read), and
+        # then neither state is touched: an unknown is not a value. States
+        # the device already has go in ONE batched write, and only when they
+        # differ. Nothing is logged and no trigger of this plugin fires.
+        firmware_changed = []
+        try:
+            offered = self._firmware_offered(ip, sysblk)
+            if offered is not None:
+                firmware_new, firmware_changed = self._firmware_state_writes(dev, offered)
+                fields.update(firmware_new)
+        except Exception as exc:
+            self.logger.debug(f'[{dev.name}] firmware states skipped: {exc}')
+
         if fields:
             self._capture_unhandled_fields(dev, fields)
+        if firmware_changed:
+            dev.updateStatesOnServer(firmware_changed)
         self.last_detail[dev.id] = time.time()
 
     def _poll_uni(self, dev):
@@ -5767,6 +6192,14 @@ class Plugin(indigo.PluginBase):
         not show the command arrived: one warning is logged here, the command
         is not sent again, and the caller must not show it as done."""
         started = time.monotonic()
+        # When Indigo last commanded this switch: the firmware put-back reads
+        # it, so that it never undoes a command sent since its snapshot.
+        sent_at = getattr(self, "_switch_cmd_at", None)
+        if sent_at is not None:
+            try:
+                sent_at[(ip, int(channel_id))] = started
+            except (TypeError, ValueError):
+                pass
         params  = {"id": channel_id, "on": "true" if on else "false", "tag": COMMAND_TAG}
         if toggle_after is not None:
             params["toggle_after"] = toggle_after
@@ -5903,6 +6336,10 @@ class Plugin(indigo.PluginBase):
             # address, or another device may now hold its old one. Check identity
             # on the next tick rather than waiting out the full verify interval.
             self._mac_verified.pop(dev.id, None)
+            # It may have been updated, or swapped, while it was away.
+            running = getattr(self, "_fw_running", None)
+            if running is not None:
+                running.pop(dev.pluginProps.get("ip_address", "").strip(), None)
         # A successful poll proves the device is reachable, so allow the webhook
         # health check to attempt repair afresh next cycle (clears any back-off).
         self.webhook_repair_fails.pop(dev.id, None)

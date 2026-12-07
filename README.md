@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.5.4 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.5.5 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -55,6 +55,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.5.5** — **Update available** now means a stable version newer than the one the Shelly runs. A beta on offer no longer counts, and the version state goes blank when nothing is waiting, so expect that state to change from true to false on the first check. The daily firmware notice mentions each Shelly and version once and leaves out held Shellys. After a hand-started update an output is switched back only when that is plainly safe, never a relay with its own timer or auto-off and never a **Lock Off** output to off.
 
 **v4.5.4** — A command is never sent twice after a lost reply. Before, a command with no answer was sent again a second later, and on a relay that switches itself back (a garage door or gate pulse) that could turn one press into two. Now the plugin resends only when the first command provably never left, and after a lost reply it reads the relay back and says in the Event Log what it found. **Turn On For N Seconds** now respects **Lock Off**, ignores a disabled device and checks its Seconds value.
 

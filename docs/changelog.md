@@ -7,6 +7,16 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.5 — 7 December 2026
+
+**Update available** now means what it says. A Shelly keeps a list of the firmware on offer, and the plugin used to count anything in that list, so a plug with only a beta on offer read as having an update, and the version shown beside it was the last stable one it had ever listed, sometimes older than the one it was running. Now `sysUpdateAvailable` is true only when a stable version is on offer that is newer than the one the Shelly runs, compared as numbers. A beta never counts, and `sysUpdateVersion` goes blank when nothing is waiting. On the first check after you install this, expect every device with only a beta on offer to change from true to false.
+
+The daily firmware notice tells you about each Shelly and version once, not every day and not after every restart, and it leaves out any Shelly you have marked **Hold Firmware**. The daily check now reads each Shelly's own list and no longer makes it ask Shelly's servers. Hold Firmware on any device of a multi-output Shelly holds the whole Shelly.
+
+Updating by hand is more careful. An update is not started when the check fails, when the running version cannot be read, or when the outputs cannot be read first, and a failed check is never reported as "up to date". After an update the plugin switches an output back only when that is plainly safe: the output has no timer running and no auto-on or auto-off set on the Shelly, Indigo sent it no command while the update ran, and the plugin is not stopping. A relay that pulses a door is therefore never switched because an update happened to catch it mid-pulse, and a **Lock Off** output is never switched off. The Event Log says what was put back and what was left alone, and why.
+
+**Set Firmware Hold** on a BLU or battery device now says there is nothing to hold and changes nothing.
+
 ## 4.5.4 — 7 December 2026
 
 A command is never sent twice after a lost reply. Before, when a command got no answer the plugin sent it again a second later, on the reasoning that sending "on" twice does no harm. That is true for a plug, but not for a relay that switches itself back, such as one that pulses a garage door or a gate. If the Shelly had obeyed and only its reply went missing, the second send arrived after the first pulse had ended and pulsed the relay again, so one press became two.
