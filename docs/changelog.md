@@ -7,6 +7,18 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.11 — 7 December 2026
+
+The plugin's listener copes with whatever is sent to its port. A connection that sends nothing is dropped after ten seconds, where it used to hold a thread for ever. A request that makes no sense gets a plain refusal, and the Event Log has at most one warning an hour about it, never an Error with a traceback. A reading that is not a real number is ignored, and a battery level is held between 0 and 100.
+
+If the listener's port is in use when the plugin starts, the plugin now says so once, tries again every five minutes and sets up the webhooks by itself when the port is free. While the listener is down it writes no webhooks, and **Reconfigure Webhooks** says why.
+
+When you change the address your Shellys use to reach Indigo, the webhooks follow a moment after you press Save, where they used to wait up to six hours. Saving without changing the address sends nothing.
+
+A blind now has a webhook for each of opening, closing and stopping, so the three no longer share one address. The old single webhook is replaced once. A Bluetooth button that has only some of its webhooks gets the missing ones back. A webhook the Shelly refused to delete is no longer logged as removed.
+
+**Dim By** on a light that is off now does nothing, where 4.5.8 switched it on. A change you make at the switch is no longer missed when two presses within a minute happen to land beside a poll. A tick that simply takes a long time is no longer mistaken for the Mac having slept.
+
 ## 4.5.10 — 7 December 2026
 
 The Shelly username and password now go only to your own devices. They used to be offered to any address the plugin asked, which included every address in a network scan and any host that announced itself as a Shelly. Now they are sent only to the stored address of an enabled device, and not while a different Shelly has been found there.

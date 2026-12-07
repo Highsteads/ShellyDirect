@@ -71,9 +71,9 @@ def _host(plugin_mod, devices, monkeypatch):
     for name in ("_link_devices", "_link_identity_ok", "_on_link_message", "_link_event",
                  "_apply_link_updates"):
         setattr(host, name, getattr(plugin_mod.Plugin, name).__get__(host))
-    host._apply_relay_status = lambda dev, data, ip=None: host.applied.append((dev.id, dict(data)))
+    host._apply_relay_status = lambda dev, data, ip=None, **_k: host.applied.append((dev.id, dict(data)))
     host._poll_device = lambda dev: host.polled.append(dev.id)
-    host._mark_online = lambda dev: host.online.append(dev.id)
+    host._mark_online = lambda dev, **_k: host.online.append(dev.id)
     host._fire_trigger = lambda t, d, p=None: host.fired.append((t, d, p))
     return host
 

@@ -93,6 +93,7 @@ def _run_ensure(plugin_mod, hooks, wanted, live_devices):
         _webhook_bad=set(),
     )
     receiver._log_activity = plugin_mod.Plugin._log_activity.__get__(receiver)
+    receiver._delete_hook  = plugin_mod.Plugin._delete_hook.__get__(receiver)
     dev = FakeDev(101, "Ch1 Relay", ip="192.168.1.50", channel="0")
     plugin_mod.Plugin._ensure_webhooks(receiver, "192.168.1.50", dev, wanted)
     return deleted, created

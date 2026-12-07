@@ -158,8 +158,8 @@ def _link_host(plugin_mod, monkeypatch, devs):
     host._link_devices = lambda ip: [d for d in devs if d.pluginProps["ip_address"] == ip]
     for name in ("_link_identity_ok", "_on_link_message", "_link_live_for"):
         setattr(host, name, getattr(plugin_mod.Plugin, name).__get__(host))
-    host._apply_relay_status = lambda dev, data, ip=None: host.applied.append(dev.id)
-    host._mark_online = lambda dev: host.online.append(dev.id)
+    host._apply_relay_status = lambda dev, data, ip=None, **_k: host.applied.append(dev.id)
+    host._mark_online = lambda dev, **_k: host.online.append(dev.id)
     host._link_event = lambda *a, **k: None
     host._link_input_edge = lambda *a, **k: None
     return host, lines

@@ -319,6 +319,7 @@ def test_closed_prefs_keeps_secrets_precedence(plugin_mod, monkeypatch):
     receiver = types.SimpleNamespace(
         _pref_int=plugin_mod.Plugin._pref_int,
         indigo_log_handler=types.SimpleNamespace(setLevel=lambda l: None),
+        server_ip="192.168.1.9",
     )
     receiver._load_price_prefs = plugin_mod.Plugin._load_price_prefs.__get__(receiver)
     plugin_mod.Plugin.closedPrefsConfigUi(

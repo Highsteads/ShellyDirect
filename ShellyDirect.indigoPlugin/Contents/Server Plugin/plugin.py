@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10)
-# Date:        07-12-2026 21:54
-# Version:     4.5.10
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11)
+# Date:        07-12-2026 22:15
+# Version:     4.5.11
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -379,6 +379,11 @@ def stale_hook_reason(url, this_ip, devices_by_id, server_ip="", port=0):
     dev_id = hook_dev_id(url)
     if dev_id is None:
         return "carries no device id"
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(str(url)).query)
+    if query.get("type") == ["cover_change"] and "event" not in query:
+        # Earlier versions gave all three cover events this one URL. Only a
+        # cover ever had it.
+        return "an old cover webhook, now one for each cover event"
     if server_ip and port:
         host, hport = _hook_host_port(url)
         if host and (host != server_ip or hport != int(port)):
@@ -927,7 +932,50 @@ def relay_change_is_new(plugin, dev, on_state, forced=False):
     ip   = dev.pluginProps.get("ip_address", "").strip()
     chan = Plugin._pref_int(dev.pluginProps, "channel_id", 0)
     sent = (getattr(plugin, "_switch_cmd_at", None) or {}).get((ip, chan))
-    return sent is not None and sent >= last[1]
+    return sent is not None and sent >= last[1] - RELAY_CMD_MARGIN
+
+
+def finite_number(raw):
+    """A reading as a float, or None when it is missing, text, a bool, or not
+    a finite number ("nan" and "inf" parse, but are not readings)."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def battery_percent(raw):
+    """A battery reading as a whole percentage held to 0 to 100, or None (see
+    finite_number)."""
+    value = finite_number(raw)
+    return None if value is None else max(0, min(100, int(value)))
+
+
+def dimmer_number(raw):
+    """A brightness or a brightness step as a whole number, or None when it is
+    missing, text, or not a finite number."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return int(value) if math.isfinite(value) else None
+
+
+def note_relay_state(plugin, dev, on_state):
+    """Record a switch state applied that did not move the device as its
+    copy saw it. Every state applied is recorded, so a stale poll writing an
+    old state, unseen by the memo, cannot make the next real change look like
+    a repeat of the one before."""
+    lock = getattr(plugin, "_relay_change_lock", None)
+    if lock is None:
+        return
+    with lock:
+        plugin._relay_changes[dev.id] = (on_state, time.monotonic())
 
 
 def reading_gap_note(plugin, dev):
@@ -936,6 +984,8 @@ def reading_gap_note(plugin, dev):
     plugin started, or one after the device was away or the tick stalled.
     '' for a reading at the device's normal pace."""
     if dev.id in getattr(plugin, "_unconfirmed", ()):
+        if dev.id in (getattr(plugin, "_restarted", None) or ()):
+            return " (found on the first reading since the device started)"
         return " (found on the first reading since the plugin started)"
     last = getattr(plugin, "last_seen", {}).get(dev.id)
     if last is None:
@@ -1337,6 +1387,9 @@ LINK_SRC              = "indigo-shellydirect"
 # change inside this window, with no Indigo command in between, is the same
 # change seen twice: its log line and trigger are not repeated.
 RELAY_REPORT_WINDOW   = 60
+# An Indigo command sent this little before a change was recorded still counts
+# as "since then": the two can cross by milliseconds on different threads.
+RELAY_CMD_MARGIN      = 1.0
 # Instantaneous readings written with a pushed switch change only when that
 # frame itself carries them (the merged copy holds the reading from before).
 LINK_FRAME_ONLY       = ("apower", "voltage", "current")
@@ -1350,6 +1403,15 @@ READING_GAP_SECS      = 300
 # Shelly.GetDeviceInfo: a generation that could not be read is asked again
 # after this long, not after the six hours a real answer is kept.
 GEN_UNKNOWN_SECS      = 60
+# The webhook listener. A connection that sends nothing for this long is
+# closed: a Shelly's request is a few hundred bytes and arrives at once, so
+# ten seconds is generous, and a slow or half-open client can no longer hold
+# a thread for ever. A malformed request is warned about at most once per
+# kind in this long. A port that could not be bound at start is tried again,
+# first after the shorter wait, then at the longer one.
+LISTENER_TIMEOUT_SECS = 10
+LISTENER_WARN_SECS    = 3600
+LISTENER_RETRY_SECS   = (300, 1800)
 _LINK_NOISE           = ('"ble.scan_result"', '"ble.scan_result_raw"')
 
 # Which status components belong to which device type (channel formatted in).
@@ -2075,7 +2137,7 @@ class Plugin(indigo.PluginBase):
             self._ts_filter = None
 
         self.timeout         = self._pref_int(prefs, "timeout_secs",   3)
-        self.server_ip       = _SECRETS_INDIGO_IP or prefs.get("indigo_server_ip", "")
+        self.server_ip       = str(_SECRETS_INDIGO_IP or prefs.get("indigo_server_ip", "") or "").strip()
         if not self.server_ip:
             log(
                 "No Indigo server IP configured. Set INDIGO_SERVER_IP in IndigoSecrets.py "
@@ -2118,6 +2180,11 @@ class Plugin(indigo.PluginBase):
         # interleaved RMW silently drops one side's changes (v3.14).
         self._props_lock          = threading.RLock()
         self.webhook_server       = None
+        self._listener_down       = False  # the port could not be bound: no hook is written
+        self._listener_tries      = 0      # failed binds in a row
+        self._listener_retry_at   = 0.0    # when the tick tries the port again
+        self._listener_host       = ""
+        self._listener_warned     = {}     # {kind: ts} malformed-request warning, once an hour
         self.energy_data          = {}   # {str(dev_id): {...baselines + history...}}
         self._energy_lock         = threading.RLock()  # guards energy_data RMW across threads
         self._energy_save_lock    = threading.Lock()   # one writer of energy_data.json at a time
@@ -2161,6 +2228,7 @@ class Plugin(indigo.PluginBase):
         self._learn_refused    = set()# (dev_id, MAC) not learned because another device holds it
         self._link_wrong       = {}   # {dev_id: MAC} the live link heard a different Shelly
         self._started_ip       = {}   # {dev_id: address} at the device's last start
+        self._restarted        = set()# dev_ids started more than once in this run
         self._sender_macs      = {}   # {ip: (MAC, ts)} read at a webhook sender's address
         self._discover_busy    = threading.Lock()   # one Discover Shelly Devices run at a time
 
@@ -2191,6 +2259,8 @@ class Plugin(indigo.PluginBase):
         self._relay_changes    = {}   # {dev_id: (on, monotonic ts)} last switch change applied
         self._poll_problem     = {}   # {dev_id: text} poll error already warned about
         self._tick_last        = 0.0  # time of the last tick (gap detection)
+        self._tick_done        = 0.0  # time the last tick's work ended
+        self._tick_gap_said    = False# the current run of gaps has been logged
         self._ticks_resumed_at = 0.0  # time the tick came back after a gap
         self._led_applied      = {}   # {dev_id: price band shown on its ring}
         self._price_checked    = 0.0
@@ -2382,6 +2452,15 @@ class Plugin(indigo.PluginBase):
         verified = getattr(self, "_mac_verified", None)
         if dev.id in started and started[dev.id] != ip_now and verified is not None:
             verified.pop(dev.id, None)
+        # Started before in this run: a device restart (a props save), not the
+        # plugin starting. reading_gap_note words its first change by this.
+        restarted = getattr(self, "_restarted", None)
+        if restarted is None:
+            restarted = self._restarted = set()
+        if dev.id in started:
+            restarted.add(dev.id)
+        else:
+            restarted.discard(dev.id)
         started[dev.id] = ip_now
         # v4.3.6: whatever readings the device shows now are from before this
         # start. Until one read succeeds, a single failed poll means offline.
@@ -2435,6 +2514,15 @@ class Plugin(indigo.PluginBase):
         unconfirmed = getattr(self, "_unconfirmed", None)
         if unconfirmed is not None:
             unconfirmed.discard(dev.id)
+        # A poll error and the last switch change belong to this run of the
+        # device: a fault that outlasts a restart is warned about again.
+        problems = getattr(self, "_poll_problem", None)
+        if problems is not None:
+            problems.pop(dev.id, None)
+        lock = getattr(self, "_relay_change_lock", None)
+        if lock is not None:
+            with lock:
+                self._relay_changes.pop(dev.id, None)
         # v4.5.0: a stopped device has no live connection, whatever the socket
         # is doing (a second channel may still hold it open). This is also what
         # runs for every device when the plugin itself stops or is disabled, so
@@ -2501,7 +2589,12 @@ class Plugin(indigo.PluginBase):
             # a dialog save used to DROP the secrets precedence for subnets and
             # the Shelly credentials until the next restart.
             self.timeout         = self._pref_int(values_dict, "timeout_secs", 3)
-            self.server_ip       = _SECRETS_INDIGO_IP or values_dict.get("indigo_server_ip", "")
+            # Compared as RESOLVED, before and after: with IndigoSecrets
+            # supplying the address the dialog's field is blank and ignored,
+            # and an edit to it changes nothing.
+            old_server_ip        = getattr(self, "server_ip", "")
+            self.server_ip       = str(_SECRETS_INDIGO_IP
+                                       or values_dict.get("indigo_server_ip", "") or "").strip()
             self.subnets_raw     = (_SECRETS_SHELLY_SUBNETS
                                     or values_dict.get("discovery_subnets", "")).strip()
             self.subnets         = [s.strip() for s in self.subnets_raw.split(",") if s.strip()]
@@ -2520,6 +2613,41 @@ class Plugin(indigo.PluginBase):
             self.mac_verify_secs = max(60, self._pref_int(values_dict, "mac_verify_minutes",
                                                           MAC_VERIFY_MINUTES) * 60)
             self.indigo_log_handler.setLevel(self._pref_int(values_dict, "logLevel", logging.INFO))
+            if self.server_ip and self.server_ip != old_server_ip:
+                self._start_repoint_webhooks(old_server_ip)
+
+    def _start_repoint_webhooks(self, old_server_ip):
+        """The Indigo server address changed in Configure (findings 115, 139):
+        point every Shelly's hooks at the new one now, not at the next health
+        check up to six hours later. Off the dialog's thread, one run at a
+        time, through the normal configure path with all its identity gates;
+        hooks at the old address are removed there as stale. A second change
+        while a run is going makes it go round once more."""
+        guard = getattr(self, "_repoint_guard", None)
+        if guard is None:
+            guard = self._repoint_guard = threading.Lock()
+        with guard:
+            if getattr(self, "_repoint_running", False):
+                self._repoint_again = True      # the running pass goes round again
+                return
+            self._repoint_running = True
+            self._repoint_again   = False
+        log(f"Indigo server address changed from {old_server_ip or 'none'} to "
+            f"{self.server_ip} - pointing the Shellys' webhooks at it")
+
+        def _run():
+            while True:
+                try:
+                    count = self._configure_all_webhooks()
+                    self.logger.debug(f"webhooks re-pointed on {count} device(s)")
+                except Exception as exc:
+                    self.logger.debug(f"webhook re-point: {exc}")
+                with guard:
+                    if not self._repoint_again or _is_stopping(self):
+                        self._repoint_running = False
+                        return
+                    self._repoint_again = False
+        threading.Thread(target=_run, daemon=True).start()
 
     def _address_clash(self, ip, values_dict, type_id, dev_id):
         """Name of another device already on this address, or "".
@@ -2723,7 +2851,12 @@ class Plugin(indigo.PluginBase):
                     self._log_activity(f'sent "{dev.name}" toggle -> {"on" if new_state else "off"}')
 
             elif action.deviceAction == indigo.kDeviceAction.SetBrightness:
-                brightness = max(0, min(100, int(action.actionValue)))
+                level = dimmer_number(action.actionValue)
+                if level is None:
+                    log(f'[{dev.name}] Set Brightness not sent: no brightness was given',
+                        level="WARNING")
+                    return
+                brightness = max(0, min(100, level))
                 if brightness == 0 and locked:
                     log(f'[{dev.name}] Brightness 0 blocked - device is locked', level="WARNING")
                     return
@@ -2734,8 +2867,14 @@ class Plugin(indigo.PluginBase):
                     self._log_activity(f'sent "{dev.name}" brightness -> {brightness}%')
 
             elif action.deviceAction == indigo.kDeviceAction.BrightenBy:
-                current    = dev.states.get("brightnessLevel", 0)
-                brightness = min(100, current + int(action.actionValue))
+                step    = dimmer_number(action.actionValue)
+                current = dimmer_number(dev.states.get("brightnessLevel", 0))
+                if step is None or current is None:
+                    log(f'[{dev.name}] Brighten By not sent: '
+                        + ("no step was given" if step is None
+                           else "its brightness is not known"), level="WARNING")
+                    return
+                brightness = max(0, min(100, current + step))
                 if self._light_set(ip, channel_id, on=True, brightness=brightness,
                                    component=component, **once):
                     dev.updateStateOnServer("brightnessLevel", brightness)
@@ -2743,8 +2882,19 @@ class Plugin(indigo.PluginBase):
                     self._log_activity(f'sent "{dev.name}" brighten -> {brightness}%')
 
             elif action.deviceAction == indigo.kDeviceAction.DimBy:
-                current    = dev.states.get("brightnessLevel", 100)
-                brightness = max(0, current - int(action.actionValue))
+                # Dimming a light that is off would switch it on at a lower
+                # level: nothing is sent.
+                if not dev.states.get("onOffState", False):
+                    self._log_activity(f'"{dev.name}" is off, so Dim By sent nothing')
+                    return
+                step    = dimmer_number(action.actionValue)
+                current = dimmer_number(dev.states.get("brightnessLevel", 100))
+                if step is None or current is None:
+                    log(f'[{dev.name}] Dim By not sent: '
+                        + ("no step was given" if step is None
+                           else "its brightness is not known"), level="WARNING")
+                    return
+                brightness = max(0, min(100, current - step))
                 if brightness == 0 and locked:
                     log(f'[{dev.name}] Brightness 0 blocked - device is locked', level="WARNING")
                     return
@@ -2992,6 +3142,7 @@ class Plugin(indigo.PluginBase):
 
                 now = time.time()
                 self._note_tick(now)
+                self._retry_listener(now)
                 self._save_energy_if_dirty(now)
 
                 # Webhook health check every 6 hours
@@ -3059,6 +3210,7 @@ class Plugin(indigo.PluginBase):
               except Exception as exc:
                 log(f"poll tick error: {exc}", level="WARNING")
 
+              self._note_tick_done(time.time())
               self.sleep(10)
         except self.StopThread:
             pass
@@ -3117,6 +3269,11 @@ class Plugin(indigo.PluginBase):
         return True
 
     def _menu_reset_webhooks_body(self):
+        if getattr(self, "_listener_down", False):
+            log(f"Webhooks not reconfigured: the webhook listener is not running, because "
+                f"port {self.webhook_port} is in use. The plugin keeps trying the port and "
+                f"sets the webhooks up once it starts.", level="WARNING")
+            return True
         log("Reconfiguring webhooks on all devices ...")
         # v3.14: _configure_webhooks returns True when it actually ran —
         # the old `is not None` test counted a bare None return as 0 devices.
@@ -3387,9 +3544,12 @@ class Plugin(indigo.PluginBase):
         if not raw or raw[0] in "{$":
             return None
         try:
-            return float(raw)
+            value = float(raw)
         except (ValueError, TypeError):
             return None
+        # "nan" and "inf" parse, but are not readings: refused like any other
+        # bad value, so nothing non-finite reaches a state.
+        return value if math.isfinite(value) else None
 
     def _apply_webhook_event(self, target, params):
         """Apply a parsed /shellyEvent query to the target device's states.
@@ -3467,10 +3627,11 @@ class Plugin(indigo.PluginBase):
                 kv.append({"key": "humidity", "value": hum,
                            "uiValue": f"{hum:.1f} %"})
                 mirror["humidity"] = f"{hum:.1f}"
+            bat = battery_percent(bat)
             if bat is not None:
-                kv.append({"key": "batteryPct", "value": int(bat),
-                           "uiValue": f"{int(bat)}%"})
-                mirror["battery"] = str(int(bat))
+                kv.append({"key": "batteryPct", "value": bat,
+                           "uiValue": f"{bat}%"})
+                mirror["battery"] = str(bat)
             if kv:
                 target.updateStatesOnServer(kv)
                 self._mirror_states(target, mirror)
@@ -3482,9 +3643,10 @@ class Plugin(indigo.PluginBase):
             bat   = self._qp_float(params, "battery")
             # v4.3.0: the alarm is the native onOffState (SupportsOnState).
             kv    = [{"key": "onOffState", "value": alarm}]
+            bat   = battery_percent(bat)
             if bat is not None:
-                kv.append({"key": "batteryPct", "value": int(bat),
-                           "uiValue": f"{int(bat)}%"})
+                kv.append({"key": "batteryPct", "value": bat,
+                           "uiValue": f"{bat}%"})
             target.updateStatesOnServer(kv)
             self._mirror_states(target, {"alarm": str(alarm)})
             line = f'[webhook] "{target.name}" smoke: alarm={alarm}  bat={bat}%'
@@ -3499,9 +3661,10 @@ class Plugin(indigo.PluginBase):
             # v4.3.0: the alarm is the native onOffState (SupportsOnState). The
             # temperature went: no Gen 2+ flood sensor has a thermometer.
             kv    = [{"key": "onOffState", "value": flood}]
+            bat   = battery_percent(bat)
             if bat is not None:
-                kv.append({"key": "batteryPct", "value": int(bat),
-                           "uiValue": f"{int(bat)}%"})
+                kv.append({"key": "batteryPct", "value": bat,
+                           "uiValue": f"{bat}%"})
             target.updateStatesOnServer(kv)
             self._mirror_states(target, {"flood": str(flood)})
             line = f'[webhook] "{target.name}" flood: flood={flood}  bat={bat}%'
@@ -3685,14 +3848,41 @@ class Plugin(indigo.PluginBase):
                                 for u in urls):
                     if _is_stopping(self):
                         break
-                    self._rget(f"http://{ip}/rpc/Webhook.Delete",
-                               params={"id": hook.get("id")})
-                    removed += 1
+                    if self._delete_hook(ip, hook.get("id"), f"device {dev_id}"):
+                        removed += 1
             if removed:
                 log(f"[webhook] Removed {removed} stray webhook(s) for device "
                     f"{dev_id} from the Shelly at {ip}")
         except Exception as exc:
             self.logger.debug(f"[webhook] could not clean {ip} of device {dev_id}: {exc}")
+
+    def _delete_hook(self, ip, hook_id, who):
+        """Ask the Shelly at `ip` to delete one webhook. True only when it
+        confirmed: HTTP 200 and a JSON reply that carries no error code. A
+        refusal is warned about once for each Shelly and hook (it is tried
+        again at the next configure), then it is a debug line. A transport
+        failure raises, as before, for the caller to report."""
+        resp = self._rget(f"http://{ip}/rpc/Webhook.Delete", params={"id": hook_id})
+        try:
+            body, parsed = resp.json(), True
+        except Exception:
+            body, parsed = None, False
+        refused_code = isinstance(body, dict) and "code" in body
+        if resp.status_code == 200 and parsed and not refused_code:
+            return True
+        detail = (str(body.get("message") or body.get("code")) if isinstance(body, dict)
+                  else f"HTTP {resp.status_code}")
+        refused = getattr(self, "_delete_refused", None)
+        if refused is None:
+            refused = self._delete_refused = set()
+        if (ip, hook_id) not in refused:
+            refused.add((ip, hook_id))
+            log(f'[{who}] The Shelly at {ip} did not remove webhook id={hook_id} '
+                f'({detail}). It is tried again at the next check.', level="WARNING")
+        else:
+            self.logger.debug(f'[{who}] webhook id={hook_id} at {ip} still not removed '
+                              f'({detail})')
+        return False
 
     def _push_blocked(self, target):
         """True when a webhook for this device must be dropped: a different
@@ -3701,12 +3891,30 @@ class Plugin(indigo.PluginBase):
         rec = self._identity_record_for(target)
         return rec is not None and self._identity_flagged(rec)
 
+    def _listener_fault(self, kind, text):
+        """A request the listener could not use: one WARNING per kind an hour,
+        debug lines in between. Never an Error per request and never a
+        traceback: anything on the network can send rubbish to the port."""
+        warned = getattr(self, "_listener_warned", None)
+        if warned is None:
+            warned = self._listener_warned = {}
+        now = time.time()
+        if (now - warned.get(kind, 0.0)) >= LISTENER_WARN_SECS:
+            warned[kind] = now
+            log(f"{text} (said at most once an hour)", level="WARNING")
+        else:
+            self.logger.debug(text)
+
     def _start_webhook_server(self, host=""):
         """Start the listener on every interface (host "" ), or on the one
         address given (the tests bind 127.0.0.1)."""
         plugin = self
 
         class WebhookHandler(http.server.BaseHTTPRequestHandler):
+            # Applied to each connection's socket by StreamRequestHandler: a
+            # client that goes quiet is dropped after this long (finding 49).
+            timeout = LISTENER_TIMEOUT_SECS
+
             def do_GET(self):
                 try:
                     if _is_stopping(plugin):       # v4.3.5: no indigo.* once stopping
@@ -3778,7 +3986,8 @@ class Plugin(indigo.PluginBase):
                     self.wfile.write(b"OK")
 
                 except Exception as exc:
-                    plugin.logger.error(f"[webhook] Handler error: {exc}")
+                    plugin._listener_fault("webhook", f"[webhook] could not handle a "
+                                                      f"request: {exc}")
                     try:
                         self.send_response(500); self.end_headers()
                     except Exception:
@@ -3796,7 +4005,7 @@ class Plugin(indigo.PluginBase):
                         self.send_response(503); self.end_headers(); return
                     parsed  = urllib.parse.urlparse(self.path)
                     params  = urllib.parse.parse_qs(parsed.query)
-                    dev_id  = int(params.get("devId", ["0"])[0])
+                    dev_id  = Plugin._qp_int(params, "devId", 0)
 
                     if not dev_id:
                         self.send_response(400); self.end_headers(); return
@@ -3810,11 +4019,22 @@ class Plugin(indigo.PluginBase):
                     # can't make us allocate an unbounded buffer.
                     if length < 0 or length > 65536:
                         self.send_response(413); self.end_headers(); return
-                    body    = self.rfile.read(length) if length else b"{}"
+                    try:
+                        body = self.rfile.read(length) if length else b"{}"
+                    except OSError as exc:      # a timeout: the client went quiet
+                        plugin.logger.debug(f"[blu webhook] request body not received "
+                                            f"from {self.client_address[0]}: {exc}")
+                        self.close_connection = True
+                        return
                     try:
                         payload = json.loads(body)
                     except (json.JSONDecodeError, ValueError):
-                        payload = {}
+                        payload = None
+                    if not isinstance(payload, dict):
+                        plugin._listener_fault("blu body", f"[blu webhook] ignored a request "
+                                                           f"from {self.client_address[0]} "
+                                                           f"whose body is not a JSON object")
+                        self.send_response(400); self.end_headers(); return
 
                     gw_ip = self.client_address[0]
                     try:
@@ -3839,13 +4059,18 @@ class Plugin(indigo.PluginBase):
                         plugin._refuse_foreign_webhook(target, gw_ip)
                         self.send_response(409); self.end_headers(); return
 
-                    plugin._process_blu_event(target, payload)
+                    if plugin._process_blu_event(target, payload) is False:
+                        plugin._listener_fault("blu event", f'[blu webhook] ignored an event '
+                                                            f'for "{target.name}" that is not '
+                                                            f'a button press it can read')
+                        self.send_response(400); self.end_headers(); return
                     self.send_response(200)
                     self.end_headers()
                     self.wfile.write(b"OK")
 
                 except Exception as exc:
-                    plugin.logger.error(f"[blu webhook] Handler error: {exc}")
+                    plugin._listener_fault("blu webhook", f"[blu webhook] could not handle "
+                                                          f"a request: {exc}")
                     try:
                         self.send_response(500); self.end_headers()
                     except Exception:
@@ -3857,15 +4082,68 @@ class Plugin(indigo.PluginBase):
         class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
             daemon_threads = True
 
+            def handle_error(self, request, client_address):
+                # socketserver prints a traceback here; a client that hung up
+                # or went quiet is worth a debug line, not that.
+                try:
+                    plugin.logger.debug(f"[webhook] a connection from {client_address[0]} "
+                                        f"ended badly: {_sys.exc_info()[1]}")
+                except Exception:
+                    pass
+
+        self._listener_host = host
+        port = self.webhook_port
         try:
-            self.webhook_server = ThreadedHTTPServer((host, self.webhook_port), WebhookHandler)
-            threading.Thread(
-                target=self.webhook_server.serve_forever, daemon=True
-            ).start()
-            log(f"Webhook listener started on port {self.webhook_port}")
+            server = ThreadedHTTPServer((host, port), WebhookHandler)
         except Exception as exc:
-            log(f"Could not start webhook listener on port {self.webhook_port}: {exc} — set a different port in Plugin Config and reload", level="ERROR")
+            # Finding 54: nothing listens, so no webhook may be written to any
+            # Shelly (see _configure_webhooks_locked). The port is tried again
+            # by the tick on a slow schedule, said once here.
             self.webhook_server = None
+            self._listener_down = True
+            tries = getattr(self, "_listener_tries", 0) + 1
+            self._listener_tries = tries
+            wait = LISTENER_RETRY_SECS[0] if tries < 12 else LISTENER_RETRY_SECS[1]
+            self._listener_retry_at = time.time() + wait
+            if tries == 1:
+                log(f"Could not start webhook listener on port {port}: {exc} - set a "
+                    f"different port in Plugin Config and reload. Until it starts no "
+                    f"webhooks are set up on any Shelly, and the plugin tries the port "
+                    f"again every few minutes.", level="ERROR")
+            else:
+                self.logger.debug(f"webhook listener: port {port} still not free "
+                                  f"({exc}), try {tries}")
+            return False
+        self.webhook_server = server
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        was_down = getattr(self, "_listener_down", False)
+        self._listener_down  = False
+        self._listener_tries = 0
+        if was_down:
+            log(f"Webhook listener started on port {port} at last - setting up the "
+                f"Shellys' webhooks now")
+            threading.Thread(target=self._configure_all_webhooks, daemon=True).start()
+        else:
+            log(f"Webhook listener started on port {port}")
+        return True
+
+    def _retry_listener(self, now):
+        """From the tick: try the port again once its wait is over, while the
+        listener could not be started."""
+        if (getattr(self, "_listener_down", False) and not _is_stopping(self)
+                and now >= getattr(self, "_listener_retry_at", 0.0)):
+            self._start_webhook_server(getattr(self, "_listener_host", ""))
+
+    def _configure_all_webhooks(self):
+        """Every enabled device through the normal configure path, with all its
+        identity gates. A Shelly whose hooks are right is only read."""
+        count = 0
+        for dev in indigo.devices.iter("self"):
+            if _is_stopping(self):
+                break
+            if dev.enabled and dev.configured and self._configure_webhooks(dev):
+                count += 1
+        return count
 
     # ---------------------------------------------------------------------------
     # Webhook configuration on Shelly devices
@@ -3956,10 +4234,13 @@ class Plugin(indigo.PluginBase):
             for i in (0, 1):
                 wanted += toggles(i) + buttons(i)
         elif type_id == "shellyCover":
+            # Each event has its own URL: hooks are judged present by URL, so
+            # with one URL for all three, one surviving hook hid the other two
+            # for ever (findings 53, 121). The handler reads type only.
             wanted = [
-                ("cover.open",    f"{base}&type=cover_change", 0),
-                ("cover.close",   f"{base}&type=cover_change", 0),
-                ("cover.stopped", f"{base}&type=cover_change", 0),
+                ("cover.open",    f"{base}&type=cover_change&event=open",    0),
+                ("cover.close",   f"{base}&type=cover_change&event=close",   0),
+                ("cover.stopped", f"{base}&type=cover_change&event=stopped", 0),
             ]
         elif type_id in LIGHT_TYPES:
             wanted = [
@@ -4014,6 +4295,12 @@ class Plugin(indigo.PluginBase):
         ip      = dev.pluginProps.get("ip_address", "").strip()
         type_id = dev.deviceTypeId
         if not ip:
+            return False
+        if getattr(self, "_listener_down", False):
+            # A hook would point at a port nobody listens on. Configured once
+            # the listener is up (_start_webhook_server).
+            self.logger.debug(f'[{dev.name}] webhooks not set up - the webhook '
+                              f'listener is not running')
             return False
         if not self._server_ip_or_say(dev):
             return False
@@ -4085,6 +4372,60 @@ class Plugin(indigo.PluginBase):
         return {d.id: (d.deviceTypeId, d.pluginProps.get("ip_address", "").strip())
                 for d in indigo.devices.iter("self")}
 
+    @staticmethod
+    def _blu_press_events(dev):
+        """The press events a BLU device's hooks carry: the RC4 has a triple
+        press, the single button does not."""
+        if dev.deviceTypeId == "shellyBluRC4":
+            return ["single_push", "double_push", "triple_push", "long_push"]
+        return ["single_push", "double_push", "long_push"]
+
+    def _blu_hook_plan(self, ip, dev, hooks):
+        """(press_events, have_events, delete) for this BLU device from its
+        gateway's Webhook.List: the press events it should have, the
+        bthomedevice events already present for it, and [(hook id, why)] to
+        remove. One rule for the configure and the health check, so the check
+        never calls for a repair the configure would not make."""
+        bthome_id     = self._pref_int(dev.pluginProps, "bthome_id", 0)
+        devices_by_id = self._live_devices_by_id()
+        have_events   = set()
+        delete        = []
+        for hook in hooks or []:
+            urls = hook.get("urls", []) or []
+            if not urls or not all("/shellyBluEvent?" in u for u in urls):
+                continue            # the gateway's own hooks: never ours to touch
+            reasons = [stale_hook_reason(u, ip, devices_by_id,
+                                         self.server_ip, self.webhook_port)
+                       for u in urls]
+            if all(reasons):
+                delete.append((hook.get("id"), reasons[0]))
+                continue
+            if not all(hook_dev_id(u) == dev.id for u in urls):
+                continue            # a sibling BLU device's live hook
+            try:
+                cid = int(hook.get("cid", bthome_id))
+            except (TypeError, ValueError):
+                cid = bthome_id
+            if cid != bthome_id:
+                delete.append((hook.get("id"), f"old BTHome id {cid}"))
+            elif hook.get("event", "") in have_events:
+                delete.append((hook.get("id"), "duplicate"))
+            else:
+                have_events.add(hook.get("event", ""))
+        press_events = [f"bthomedevice.{e}" for e in self._blu_press_events(dev)]
+        return press_events, have_events, delete
+
+    def _blu_hook_problem(self, ip, dev, hooks):
+        """What is wrong with a BLU device's hooks on its gateway, or ""."""
+        press_events, have_events, delete = self._blu_hook_plan(ip, dev, hooks)
+        missing = [e for e in press_events if e not in have_events]
+        parts = []
+        if delete:
+            parts.append(f"{len(delete)} to remove")
+        if missing:
+            parts.append(f"{len(missing)} missing")
+        return ", ".join(parts)
+
     def _configure_blu_webhooks(self, ip, dev):
         """Register bthomedevice press-event webhooks on the BLE gateway for this BLU device.
 
@@ -4103,54 +4444,23 @@ class Plugin(indigo.PluginBase):
             bthome_id   = self._pref_int(dev.pluginProps, "bthome_id", 0)
             blu_url     = f"http://{self.server_ip}:{self.webhook_port}/shellyBluEvent?devId={dev.id}"
 
-            # RC4 supports triple_push; single-button BLU does not
-            if dev.deviceTypeId == "shellyBluRC4":
-                press_events = ["single_push", "double_push", "triple_push", "long_push"]
-            else:
-                press_events  = ["single_push", "double_push", "long_push"]
-
             resp = self._rget(f"http://{ip}/rpc/Webhook.List")
             resp.raise_for_status()
             hooks = resp.json().get("hooks", [])
 
-            devices_by_id = self._live_devices_by_id()
-            have_events   = set()
-            delete        = []
-            for hook in hooks:
-                urls = hook.get("urls", []) or []
-                if not urls or not all("/shellyBluEvent?" in u for u in urls):
-                    continue            # the gateway's own hooks: never ours to touch
-                reasons = [stale_hook_reason(u, ip, devices_by_id,
-                                             self.server_ip, self.webhook_port)
-                           for u in urls]
-                if all(reasons):
-                    delete.append((hook.get("id"), reasons[0]))
-                    continue
-                if not all(hook_dev_id(u) == dev.id for u in urls):
-                    continue            # a sibling BLU device's live hook
-                try:
-                    cid = int(hook.get("cid", bthome_id))
-                except (TypeError, ValueError):
-                    cid = bthome_id
-                if cid != bthome_id:
-                    delete.append((hook.get("id"), f"old BTHome id {cid}"))
-                elif hook.get("event", "") in have_events:
-                    delete.append((hook.get("id"), "duplicate"))
-                else:
-                    have_events.add(hook.get("event", ""))
+            press_events, have_events, delete = self._blu_hook_plan(ip, dev, hooks)
 
             for hook_id, why in delete:
                 try:
-                    self._rget(f"http://{ip}/rpc/Webhook.Delete", params={"id": hook_id})
-                    log(f'[{dev.name}] Removed BLU webhook id={hook_id} from gateway {ip} ({why})')
+                    if self._delete_hook(ip, hook_id, dev.name):
+                        log(f'[{dev.name}] Removed BLU webhook id={hook_id} from gateway {ip} ({why})')
                 except Exception as exc:
                     log(f'[{dev.name}] Could not remove BLU webhook {hook_id}: {exc}',
                         level="WARNING")
 
             # Create any missing press-event webhooks
             created = 0
-            for event_name in press_events:
-                event_key = f"bthomedevice.{event_name}"
+            for event_key in press_events:
                 if event_key not in have_events:
                     self._rget(
                         f"http://{ip}/rpc/Webhook.Create",
@@ -4207,8 +4517,8 @@ class Plugin(indigo.PluginBase):
 
             for hook_id, why in delete:
                 try:
-                    self._rget(f"http://{ip}/rpc/Webhook.Delete", params={"id": hook_id})
-                    log(f'[{dev.name}] Removed webhook id={hook_id} ({why})')
+                    if self._delete_hook(ip, hook_id, dev.name):
+                        log(f'[{dev.name}] Removed webhook id={hook_id} ({why})')
                 except Exception as exc:
                     log(f'[{dev.name}] Could not delete stale hook {hook_id}: {exc}', level="WARNING")
 
@@ -4417,6 +4727,9 @@ class Plugin(indigo.PluginBase):
         if not self.server_ip:
             self.logger.debug("Webhook health check skipped — no Indigo server IP")
             return
+        if getattr(self, "_listener_down", False):
+            self.logger.debug("Webhook health check skipped - the listener is not running")
+            return
         self.logger.debug("Webhook health check starting ...")
         repaired = 0
 
@@ -4449,14 +4762,17 @@ class Plugin(indigo.PluginBase):
                 if not ip:
                     continue
                 try:
-                    resp     = self._rget(f"http://{ip}/rpc/Webhook.List", timeout=3)
-                    hooks    = resp.json().get("hooks", []) if resp.status_code == 200 else []
-                    all_urls = [u for h in hooks for u in h.get("urls", [])]
-                    if not any("/shellyBluEvent?" in u and hook_dev_id(u) == dev.id
-                               for u in all_urls):
+                    resp = self._rget(f"http://{ip}/rpc/Webhook.List", timeout=3)
+                    if resp.status_code != 200:
+                        continue        # not read: nothing is judged missing
+                    hooks = resp.json().get("hooks", [])
+                    # Finding 55: the whole set is judged, not "one hook for
+                    # this device exists", so a partly missing set is repaired.
+                    problem = self._blu_hook_problem(ip, dev, hooks)
+                    if problem:
                         if self._hooks_gate(dev, ip) != "ok":
                             continue
-                        log(f'[{dev.name}] BLU webhooks missing - repairing ...')
+                        log(f'[{dev.name}] BLU webhooks need repair ({problem}) - repairing ...')
                         self._configure_blu_webhooks(ip, dev)
                         repaired += 1
                 except Exception:
@@ -4550,9 +4866,22 @@ class Plugin(indigo.PluginBase):
         event  : press type string  (single_push / double_push / triple_push / long_push)
         idx    : button number 1-4  (RC4 only; BLU Button always 1)
         batteryPct / rssi: optional — sent periodically by the gateway
+
+        Returns False, having written nothing, for a payload that is not a
+        press: not a JSON object, an event that is not text, or a button
+        number that is not a whole number (which button was pressed is not
+        known, so no trigger is fired for a guess). A battery or signal
+        reading that is not a finite number is left out by itself and the
+        press still counts.
         """
-        event = payload.get("event", "")
-        idx   = int(payload.get("idx", 1))    # button index 1-4 (RC4), 1 (BLU Button)
+        if not isinstance(payload, dict):
+            return False
+        event   = payload.get("event", "")
+        raw_idx = payload.get("idx", 1)       # button index 1-4 (RC4), 1 (BLU Button)
+        idx_f   = finite_number(raw_idx)
+        if not isinstance(event, str) or idx_f is None or idx_f != int(idx_f):
+            return False
+        idx = int(idx_f)
 
         self.last_seen[dev.id] = time.time()
         if not dev.states.get("deviceOnline", True):
@@ -4570,10 +4899,10 @@ class Plugin(indigo.PluginBase):
         if dev.deviceTypeId == "shellyBluRC4":
             kv.append({"key": "lastButton", "value": idx})
 
-        bat  = payload.get("batteryPct")
-        rssi = payload.get("rssi")
+        bat  = battery_percent(payload.get("batteryPct"))
+        rssi = finite_number(payload.get("rssi"))
         if bat  is not None:
-            kv.append({"key": "batteryPct", "value": int(bat)})
+            kv.append({"key": "batteryPct", "value": bat})
         if rssi is not None:
             kv.append({"key": "rssi",        "value": int(rssi)})
 
@@ -4586,6 +4915,7 @@ class Plugin(indigo.PluginBase):
             "press_type": event,
             "button_idx": str(idx),
         })
+        return True
 
     # ---------------------------------------------------------------------------
     # Firmware daily notification
@@ -5947,10 +6277,9 @@ class Plugin(indigo.PluginBase):
         self.last_polled[dev.id] = time.time()
         status, readings = self._blu_sensor_readings(comps, bthome_id)
         if status is None:
-            log(f"[{dev.name}] the gateway at {ip} has no BTHome device {bthome_id}. "
-                f"Plugins -> Shelly Direct -> Show BLU Devices on Gateways lists them.",
-                level="WARNING")
-            self._poll_failed(dev, "not paired with that gateway")
+            # Warned once, then quiet until it changes or clears (poll_error).
+            poll_error(self, dev, f"the gateway at {ip} has no BTHome device {bthome_id}",
+                       "Plugins -> Shelly Direct -> Show BLU Devices on Gateways lists them")
             return
         names = self._obj_name_map(ip, [o for o, _v, _c in readings])
         onoff = dev.pluginProps.get("display_kind", "value") == "onoff"
@@ -5993,13 +6322,15 @@ class Plugin(indigo.PluginBase):
         if battery is not None and not any(k["key"] == "battery" for k in kv):
             kv.append({"key": "battery", "value": int(battery),
                        "uiValue": f"{int(battery)}%"})
+        raw_ts  = status.get("last_updated_ts")
         seen_ts = Plugin._get_total_wh(status, "last_updated_ts")
+        ts_unreadable = raw_ts is not None and seen_ts is None
         if seen_ts:
             try:
                 kv.append({"key": "lastReport",
                            "value": datetime.fromtimestamp(seen_ts).strftime("%d-%m-%Y %H:%M")})
             except (OverflowError, OSError, ValueError):
-                seen_ts = None
+                seen_ts, ts_unreadable = None, True
         if not onoff:
             kv = [k for k in kv if k["key"] != "onOffState"]
         else:
@@ -6009,7 +6340,12 @@ class Plugin(indigo.PluginBase):
         if extra:
             self._capture_unhandled_fields(dev, extra)
         hours = self._pref_int(self.pluginPrefs, "battery_stale_hours", self.BLU_STALE_HOURS_DEFAULT)
-        if seen_ts and (time.time() - float(seen_ts)) > hours * 3600:
+        if ts_unreadable:
+            # When the sensor last reported is not known, so it is neither
+            # called online nor offline from this reading.
+            self.logger.debug(f'[{dev.name}] last report time {raw_ts!r} unreadable - '
+                              f'online state left as it was')
+        elif seen_ts and (time.time() - float(seen_ts)) > hours * 3600:
             self._mark_offline(dev, f"no report from the sensor for over {hours} hours")
         else:
             self._mark_online(dev)
@@ -6276,7 +6612,7 @@ class Plugin(indigo.PluginBase):
                     if dev.deviceTypeId == "shellyRelay" and dev.id in self._link_status:
                         self._link_dirty[dev.id] = 0.0       # apply on the next tick
                     else:
-                        self._mark_online(dev)
+                        self._mark_online(dev, polled=False)
                 return True
             method = msg.get("method")
             params = msg.get("params") or {}
@@ -6300,7 +6636,7 @@ class Plugin(indigo.PluginBase):
                             if "output" in delta:
                                 self._link_dirty.pop(dev.id, None)
                                 self._link_applied.pop(dev.id, None)
-                                self._apply_relay_status(dev, dict(delta))
+                                self._apply_relay_status(dev, dict(delta), polled=False)
                             else:
                                 self._link_dirty.setdefault(dev.id, now)
                             break
@@ -6317,7 +6653,7 @@ class Plugin(indigo.PluginBase):
                             self._link_applied.pop(dev.id, None)
                             view = {k: v for k, v in self._link_status[dev.id].items()
                                     if k not in LINK_FRAME_ONLY or k in delta}
-                            self._apply_relay_status(dev, view)
+                            self._apply_relay_status(dev, view, polled=False)
                         else:
                             self._link_dirty.setdefault(dev.id, now)
                 # v4.4.0: a switch-type input changing (its state is a bool;
@@ -6386,7 +6722,7 @@ class Plugin(indigo.PluginBase):
                 continue
             try:
                 if dev.deviceTypeId == "shellyRelay" and dev_id in self._link_status:
-                    self._apply_relay_status(dev, self._link_status[dev_id])
+                    self._apply_relay_status(dev, self._link_status[dev_id], polled=False)
                 else:
                     self._poll_device(dev)
             except Exception as exc:
@@ -6433,10 +6769,11 @@ class Plugin(indigo.PluginBase):
         except Exception as exc:
             poll_error(self, dev, "poll error", exc)
 
-    def _apply_relay_status(self, dev, data, ip=None):
+    def _apply_relay_status(self, dev, data, ip=None, polled=True):
         """Write one switch component's status into the device -- from a poll
         or from the live connection (v4.0.0). `ip` is given only when the
-        add-on temperature probe should be read as well."""
+        add-on temperature probe should be read as well. `polled` is False for
+        the live link: only a poll that answered clears a poll error."""
         has_pm   = dev.pluginProps.get("has_pm", True)
         kv       = []
         mirror   = {}
@@ -6459,13 +6796,18 @@ class Plugin(indigo.PluginBase):
             who = switch_source_label(data.get("source"), data.get("tag"))
             if who and who != dev.states.get("lastChangedBy"):
                 kv.append({"key": "lastChangedBy", "value": who})
-            if moved and not relay_change_is_new(self, dev, on_state, forced):
+            if not moved:
+                note_relay_state(self, dev, on_state)
+            elif not relay_change_is_new(self, dev, on_state, forced):
                 moved = False          # the other thread has reported this change
             if moved and who and who != "Indigo":
                 gap = reading_gap_note(self, dev)
                 self._log_activity(f'"{dev.name}" turned {"on" if on_state else "off"} '
                                    f'by {who}{gap}')
                 self._fire_trigger("switchedOutsideIndigo", dev.id, {"who": who})
+        elif output is not None:
+            self.logger.debug(f'[{dev.name}] switch output {output!r} is not true or '
+                              f'false - the switch state is left as it was')
 
         if has_pm:
             # v3.14: instantaneous readings are written only when PRESENT —
@@ -6517,10 +6859,17 @@ class Plugin(indigo.PluginBase):
                 pass
 
         kv += ended_timer_clears(data, dev.states)    # v4.5.2
-        dev.updateStatesOnServer(kv)
+        if kv:
+            dev.updateStatesOnServer(kv)
         self._mirror_states(dev, mirror)
         self._capture_unhandled_fields(dev, data)
-        self._mark_online(dev)
+        if data and polled:
+            self._mark_online(dev)
+        elif data:
+            self._mark_online(dev, polled=False)
+        else:
+            # An empty status says nothing, not even that the device is there.
+            self.logger.debug(f'[{dev.name}] empty switch status - nothing written')
 
     # ── Gen 4 input states (v4.4.0) ──────────────────────────────────────────
     # A Gen 4 relay or dimmer gets one state per input it owns, input0, input1
@@ -6538,10 +6887,11 @@ class Plugin(indigo.PluginBase):
         for six hours with the MAC that answered. None when it could not be
         read. An answer that gave no generation (an error reply while the box
         restarts) is kept only GEN_UNKNOWN_SECS, so one bad answer no longer
-        hides a Gen 4's inputs for six hours, and a box that never answers is
-        still asked at most once a minute, not on every poll. Given the MAC
-        the caller expects, a cached answer from a different MAC (another
-        Shelly now at the address) is not used."""
+        hides a Gen 4's inputs for six hours. A box that does not answer at
+        all (a timeout, no route) is not cached: it is asked again at the
+        next poll. Given the MAC the caller expects, an answer from a
+        different MAC (another Shelly now at the address), cached or fresh,
+        is never used: the result is None."""
         now  = time.time()
         want = normalise_mac(mac)
         hit  = self._gen_cache.get(ip)
@@ -6565,6 +6915,8 @@ class Plugin(indigo.PluginBase):
             self.logger.debug(f"generation of {ip}: {exc}")
             return None          # not cached: ask again next poll
         self._gen_cache[ip] = (now, gen, found)
+        if want and found and found != want:
+            return None          # another Shelly's generation, not this device's
         return gen
 
     def _input_ids_for(self, dev, ip):
@@ -7554,12 +7906,16 @@ class Plugin(indigo.PluginBase):
     # Online / offline tracking
     # ---------------------------------------------------------------------------
 
-    def _mark_online(self, dev):
+    def _mark_online(self, dev, polled=True):
+        """`polled` is False when the live link heard the device: that says
+        nothing about a poll error, which only a poll that answered clears
+        (a device whose poll fails while its link delivers would otherwise
+        warn and say "answering normally again" on every poll)."""
         was_failing = self.fail_count.get(dev.id, 0) > 0
         self.last_seen[dev.id]  = time.time()
         self.fail_count[dev.id] = 0          # reset consecutive failure counter
         problems = getattr(self, "_poll_problem", None)
-        if problems is not None and problems.pop(dev.id, None) is not None:
+        if polled and problems is not None and problems.pop(dev.id, None) is not None:
             log(f'[{dev.name}] answering normally again')
         unconfirmed = getattr(self, "_unconfirmed", None)
         if unconfirmed is not None:
@@ -7844,15 +8200,28 @@ class Plugin(indigo.PluginBase):
         TICK_GAP_SECS (the Mac slept, or the plugin thread stalled), the
         silence of every device since then is the plugin's, not theirs:
         _check_online then waits for each device's next poll before judging
-        it. Normal running is untouched."""
-        last = getattr(self, "_tick_last", 0.0)
+        it. Normal running is untouched.
+
+        The gap is measured from the END of the last tick's work
+        (_note_tick_done), so a tick whose own work is slow is not taken for
+        a sleep: that would keep a device nobody polls from ever being
+        judged. The activity line is written once per run of gaps."""
+        last = getattr(self, "_tick_done", 0.0) or getattr(self, "_tick_last", 0.0)
         self._tick_last = now
         if last and (now - last) > TICK_GAP_SECS:
             self._ticks_resumed_at = now
-            self._log_activity(f"the poll loop had not run for "
-                               f"{count_words(max(1, int(round((now - last) / 60))), 'minute')}"
-                               f" (the Mac asleep, or busy): each device is polled "
-                               f"again before its silence is judged")
+            if not getattr(self, "_tick_gap_said", False):
+                self._tick_gap_said = True
+                self._log_activity(f"the poll loop had not run for "
+                                   f"{count_words(max(1, int(round((now - last) / 60))), 'minute')}"
+                                   f" (the Mac asleep, or busy): each device is polled "
+                                   f"again before its silence is judged")
+        else:
+            self._tick_gap_said = False
+
+    def _note_tick_done(self, now):
+        """Called when a tick's work is over, just before the loop sleeps."""
+        self._tick_done = now
 
     def _check_online(self, dev, now):
         last = self.last_seen.get(dev.id, now)

@@ -1,0 +1,166 @@
+#! /usr/bin/env python
+# -*- coding: utf-8 -*-
+# Filename:    test_switch_memo_and_status_upkeep.py
+# Description: The memo of the last switch change records every state
+#              applied, moved or not, so a stale poll cannot make the next real
+#              change look like a repeat, and an Indigo command that crossed a
+#              change by a moment still counts. A webhook's "it moved" flag gets
+#              past the memo. A poll error is cleared only by a poll that
+#              answered, not by the live link. A device restart drops the
+#              device's poll error and memo, and its first change says "since
+#              the device started". A non-bool output gets one debug line, and
+#              an empty status writes nothing and does not mark the device
+#              online.
+# Author:      CliveS & Claude Opus 5.5
+# Date:        07-12-2026
+# Version:     1.0
+
+from __future__ import annotations
+
+import time
+
+from test_relay_status_readings import IP, Dev, _activity, _apply, _link_rig, _push
+import test_relay_status_readings as _base
+
+rig = _base.rig      # the shared fixture
+
+
+# ── N1: every state applied is recorded ──────────────────────────────────────
+
+def test_a_stale_poll_writing_the_old_state_does_not_swallow_the_next_change(rig):
+    dev = Dev(on=False)
+    _apply(rig, dev, {"id": 0, "output": True, "source": "button"})     # link: on
+    stale = Dev(on=False)                                                # poll read before it
+    stale.states["onOffState"] = False
+    # The stale poll's reply says off and its copy says off: not a move, but
+    # it does write off to the server.
+    _apply(rig, stale, {"id": 0, "output": False, "source": "button"})
+    dev.states["onOffState"] = False                                     # what the server holds
+    _apply(rig, dev, {"id": 0, "output": True, "source": "button"})     # a real press, on
+    assert [f[0] for f in rig.fired] == ["switchedOutsideIndigo"] * 2
+
+
+def test_an_indigo_command_a_moment_before_the_record_still_counts(rig):
+    dev = Dev(on=False)
+    rig.p._switch_cmd_at[(IP, 0)] = time.monotonic()                     # Indigo: off
+    _apply(rig, dev, {"id": 0, "output": True, "source": "button"})     # recorded just after
+    dev.states["onOffState"] = False                                     # the off lands
+    _apply(rig, dev, {"id": 0, "output": True, "source": "button"})     # outside: on again
+    assert len(rig.fired) == 2
+
+
+def test_an_unmoved_state_is_recorded_and_nothing_else_changes(rig):
+    dev = Dev(on=True)
+    _apply(rig, dev, {"id": 0, "output": True, "source": "button"})
+    assert rig.p._relay_changes[dev.id][0] is True
+    assert rig.fired == [] and _activity(rig) == []
+    assert dev.states["onOffState"] is True and "onOffState" in dev.written
+
+
+def test_one_change_seen_twice_is_still_reported_once(rig):
+    a, b = Dev(on=False), Dev(on=False)
+    status = {"id": 0, "output": True, "source": "button"}
+    _apply(rig, a, status)
+    _apply(rig, b, status)
+    assert len(rig.fired) == 1
+
+
+# ── M09: a change a webhook saw gets past the memo ───────────────────────────
+
+def test_a_webhook_forced_change_bypasses_the_memo(rig):
+    dev = Dev(on=True)
+    rig.p._relay_changes[dev.id] = (True, time.monotonic())            # just recorded "on"
+    rig.p._switch_changed[dev.id] = True                                # the webhook saw it move
+    _apply(rig, dev, {"id": 0, "output": True, "source": "button"})
+    assert [f[0] for f in rig.fired] == ["switchedOutsideIndigo"]
+
+
+# ── N4: only a poll that answered clears a poll error ────────────────────────
+
+def test_the_live_link_does_not_clear_a_poll_error(rig):
+    dev = Dev(on=True)
+    _link_rig(rig, dev)
+    rig.p._poll_problem[dev.id] = "poll error: 500 Server Error"
+    rig.p._link_status[dev.id] = {"id": 0, "output": True, "apower": 5.0}
+    _push(rig, {"id": 0, "output": False, "source": "button"})
+    assert rig.p._poll_problem == {dev.id: "poll error: 500 Server Error"}
+    assert not any("answering normally again" in m for _l, m in rig.events)
+    assert rig.p.last_seen[dev.id] > 0                                   # still heard from
+    _apply(rig, dev, {"id": 0, "output": False})                         # a poll that answered
+    assert rig.p._poll_problem == {}
+    assert [m for _l, m in rig.events if "answering normally again" in m] == [
+        "[Kettle Plug] answering normally again"]
+
+
+# ── N5 and N6: a device restart ──────────────────────────────────────────────
+
+def _restart_rig(rig):
+    p = rig.p
+    p._started_ip = {}
+    p._restarted  = set()
+    p._links_checked = 0.0
+    p._sync_live_state = lambda dev, stopped=False: None
+    p._sensor_display = lambda dev: dev
+    p._keep_churn_out_of_sql_logger = lambda dev: None
+    p._backfill_mac = lambda dev: None
+    started = []
+    rig.monkeypatch.setattr(rig.mod.threading, "Thread",
+                            lambda target=None, args=(), daemon=None, **_k:
+                            type("T", (), {"start": lambda self: started.append(target)})())
+    return p
+
+
+def _start(p, dev):
+    dev.stateListOrDisplayStateIdChanged = lambda: None
+    dev.pluginProps["mac_address"] = "AABBCC000061"
+    p.deviceStartComm(dev)
+
+
+def test_a_device_restart_drops_its_poll_error_and_memo(rig):
+    p = _restart_rig(rig)
+    dev = Dev(on=True)
+    rig.monkeypatch.setattr(rig.mod.indigo, "devices", {dev.id: dev})
+    p._poll_problem[dev.id] = "poll error: 500 Server Error"
+    p._relay_changes[dev.id] = (True, time.monotonic())
+    p.deviceStopComm(dev)
+    assert dev.id not in p._poll_problem and dev.id not in p._relay_changes
+
+
+def test_the_first_change_after_a_device_restart_says_the_device_started(rig):
+    p = _restart_rig(rig)
+    dev = Dev(on=False)
+    rig.monkeypatch.setattr(rig.mod.indigo, "devices", {dev.id: dev})
+    _start(p, dev)                                   # the plugin starting
+    _apply(rig, dev, {"id": 0, "output": True, "source": "init"})
+    assert "first reading since the plugin started" in _activity(rig)[-1]
+    p.deviceStopComm(dev)                            # a props save
+    _start(p, dev)
+    dev.states["onOffState"] = False
+    _apply(rig, dev, {"id": 0, "output": True, "source": "init"})
+    assert "first reading since the device started" in _activity(rig)[-1]
+
+
+# ── N7: an output that is not a bool, and an empty status ────────────────────
+
+def test_an_output_that_is_not_a_bool_gets_one_debug_line(rig):
+    dev = Dev(on=True)
+    _apply(rig, dev, {"id": 0, "output": "on"})
+    assert "onOffState" not in dev.written
+    assert sum("is not true or false" in line for line in rig.p.logger.lines) == 1
+
+
+def test_an_empty_status_writes_nothing_and_does_not_mark_the_device_online(rig):
+    dev = Dev(on=True, states={"deviceOnline": False})
+    calls = []
+    dev.updateStatesOnServer = lambda kv: calls.append(list(kv))
+    _apply(rig, dev, {})
+    assert calls == []
+    assert dev.states["deviceOnline"] is False and dev.id not in rig.p.last_seen
+
+
+def test_a_status_with_nothing_writable_makes_no_empty_write(rig):
+    dev = Dev(on=True, props={"has_pm": False})
+    calls = []
+    dev.updateStatesOnServer = lambda kv: calls.append(list(kv))
+    _apply(rig, dev, {"id": 0, "output": None})
+    assert calls == []

@@ -65,6 +65,12 @@ That is correct, and nothing is wrong. `wsConnected` says whether the Shelly has
 
 Something else on the Mac is already using that port. Choose another number, such as 8180, in **Webhook Listener Port**, click **Save**, and restart the plugin with **Plugins → Shelly Direct → Reload**. Your Shellys are pointed at the new number by themselves.
 
+Until it can listen, the plugin sets up no webhooks, and **Reconfigure Webhooks** says why it did nothing. It tries the port again by itself every few minutes, and once the port is free the log says "Webhook listener started on port 8178 at last" and your Shellys' webhooks are set up then.
+
+## The log says "ignored a request" or "could not handle a request" (said at most once an hour)
+
+Something sent the webhook port a request the plugin could not use: a body that is not a button press it can read, or a button number that is not a whole number. The plugin answers it with an error and records nothing. A caller that goes quiet part way through is dropped after ten seconds without a word in the log. It says so at most once an hour for each kind, so a chatty device cannot fill the log. A device that sends it steadily is worth a look, and **Reconfigure Webhooks (All Devices)** puts the plugin's own webhooks back as they should be.
+
 ## The log says "Webhooks skipped - no Indigo server IP configured"
 
 Fill in **Indigo Server IP** in **Plugins → Shelly Direct → Configure**, or in the shared settings file described on the [Settings](settings.md) page.

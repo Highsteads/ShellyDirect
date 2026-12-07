@@ -42,7 +42,7 @@ def run(plugin_mod, monkeypatch):
         monkeypatch.setattr(plugin_mod, "log",
                             lambda msg, level="INFO": event_log.append((level, str(msg))))
         dev = _Dev(type_id=type_id, on=on)
-        dev.states = {"brightnessLevel": brightness}
+        dev.states = {"brightnessLevel": brightness, "onOffState": on}
 
         def light_set(ip, channel_id, on, brightness=None, component="Light"):
             calls.append({"ip": ip, "channel": channel_id, "on": on,
@@ -104,7 +104,7 @@ def test_brighten_by_adds_to_the_current_level(run):
 
 
 def test_dim_by_takes_from_the_current_level(run):
-    calls, _, _, dev = run(LIVE_DEVICE_ACTION.DimBy, value=20, brightness=50)
+    calls, _, _, dev = run(LIVE_DEVICE_ACTION.DimBy, value=20, brightness=50, on=True)
     assert [c["brightness"] for c in calls] == [30]
     assert dev.written["brightnessLevel"] == 30
 
