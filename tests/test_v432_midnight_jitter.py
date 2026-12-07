@@ -18,6 +18,16 @@ from datetime import date
 import pytest
 
 
+# The plugin reads the date through plugin._today(); pin it, so no test here
+# depends on the host's clock, its time zone or a run that crosses midnight.
+PINNED_DAY = date(2026, 12, 7)
+
+
+@pytest.fixture(autouse=True)
+def _pinned_day(plugin_mod, monkeypatch):
+    monkeypatch.setattr(plugin_mod, "_today", lambda: PINNED_DAY)
+
+
 class Host:
     """Minimal stand-in carrying only what _calc_energy touches."""
 
@@ -35,9 +45,9 @@ def host(plugin_mod):
 def _baselined(host, dev_id, wh):
     host.energy_data[str(dev_id)] = {
         "day_baseline_wh":   wh,
-        "day_date":          str(date.today()),
+        "day_date":          str(PINNED_DAY),
         "month_baseline_wh": wh - 10_000.0,
-        "month_date":        str(date.today())[:7],
+        "month_date":        str(PINNED_DAY)[:7],
     }
 
 

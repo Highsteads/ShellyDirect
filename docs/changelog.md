@@ -7,6 +7,16 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.9 — 7 December 2026
+
+The energy figures are more careful about what they do not know. A reading that is not a real number, or is negative, is ignored and never becomes the starting point for a day. A new device whose first reading is 0 and whose next is its lifetime total now shows 0 for today, not the lifetime total. Today's figure no longer steps back by a few watt-hours within a day. After a missed midnight, a figure worked out yesterday is not written as today's.
+
+Midnight is tidier. Today's energy reads 0 at midnight straight away, where it used to wait for the next poll. After the plugin has been stopped for more than two days, the gap is not written to the history as one large day, and the Event Log names the devices once. No history row is written with an empty date, and no day is written twice.
+
+The energy file is looked after. It is saved within five minutes of a change, where it used to be saved only at midnight and at shutdown, so a crash loses minutes, not a day. If the file cannot be read, the plugin says so once in the Event Log, keeps the file aside under a dated name and starts again, and it will not save over a file it could not move. History is not pruned when the device list comes back empty.
+
+If the Mac's clock steps back past midnight, the plugin warns once and runs no reset.
+
 ## 4.5.8 — 7 December 2026
 
 A reading the Shelly did not send is no longer made up. When a reply leaves out whether the relay is on, the plugin keeps what it already knew and still writes the power and energy the reply does carry. The same rule now holds for the Uni, the i4, dimmers, RGBW, covers, add-on sensors and Bluetooth sensors: a missing voltage no longer fails the whole poll, a button input is no longer shown as off, and a cover with no state is no longer called stopped. A real "off" or a real 0 is written as before.

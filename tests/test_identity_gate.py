@@ -356,7 +356,7 @@ def test_an_mdns_entry_at_the_devices_own_address_is_not_evidence(accept):
 
 def test_accepting_a_swap_counts_energy_afresh_and_keeps_the_history(accept, plugin_mod):
     p, dev, _answers, _lines = accept
-    today = str(plugin_mod.date.today())
+    today = str(plugin_mod._today())
     p.energy_data["1"] = {"day_baseline_wh": 900000.0, "day_date": today,
                           "month_baseline_wh": 850000.0, "month_date": today[:7],
                           "pending_reset_wh": 12.0, "last_today_kwh": 1.5,

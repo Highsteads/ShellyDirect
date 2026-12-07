@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8)
-# Date:        07-12-2026 21:22
-# Version:     4.5.8
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9)
+# Date:        07-12-2026 21:34
+# Version:     4.5.9
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -135,6 +135,36 @@ def _days_between(from_str, to_str):
     return (d1 - d0).days
 
 
+def energy_state_list(today_kwh, month_kwh):
+    """The energyKwhToday / energyKwhMonth state writes for a pair of figures.
+    A figure that is None (no figure for that period this time) is left out,
+    so the state keeps what it showed rather than taking a made-up value."""
+    kv = []
+    if today_kwh is not None:
+        kv.append({"key": "energyKwhToday", "value": round(today_kwh, 4),
+                   "uiValue": f"{today_kwh:.3f} kWh"})
+    if month_kwh is not None:
+        kv.append({"key": "energyKwhMonth", "value": round(month_kwh, 4),
+                   "uiValue": f"{month_kwh:.3f} kWh"})
+    return kv
+
+
+def _today():
+    """Today's local date. The one place the energy code reads the clock, so a
+    test can pin it (midnight, the clock-change nights, a far time zone)."""
+    return date.today()
+
+
+def _corrupt_copy_path(path, today_str):
+    """A free name beside `path` for keeping an unreadable file aside."""
+    candidate = f"{path}.corrupt-{today_str}"
+    n = 2
+    while os.path.exists(candidate):
+        candidate = f"{path}.corrupt-{today_str}-{n}"
+        n += 1
+    return candidate
+
+
 def log(message, level="INFO"):
     indigo.server.log(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] {message}", level=_lvl(level))
 
@@ -175,6 +205,15 @@ ENERGY_JITTER_WH = 50.0   # v4.3.2: a reading this close BELOW the day baseline 
                           # night). 50 Wh is a minute of a 3 kW load. A real reset
                           # or a phantom zero falls much further and still gets two
                           # strikes.
+ENERGY_FIRST_AGREE_WH = 1000.0   # a second reading this close above a first-ever
+                                 # reading of 0 agrees with it (a new counter that
+                                 # really started at 0: 1 kWh is 20 minutes of a
+                                 # 3 kW load). Further above, the 0 was a phantom
+                                 # and the lifetime total becomes the baseline.
+ENERGY_SAVE_MIN_SECS = 300   # energy_data.json is saved at most this often when
+                             # a baseline changes during the day, as well as at
+                             # midnight and shutdown, so a crash loses minutes of
+                             # baseline changes, not a day.
 
 # Webhook repair backoff: after this many consecutive health-check repairs that
 # fail to "stick" (device unreachable mid-write, or a duplicate record clobbering
@@ -2079,7 +2118,12 @@ class Plugin(indigo.PluginBase):
         # v3.14: the energy JSON's __meta__.last_date is authoritative — it is
         # written atomically with the baselines it describes, and survives a
         # CRASH (pluginPrefs only flush to disk on a graceful shutdown).
-        self.last_date            = prefs.get("lastEnergyDate") or str(date.today())
+        self.last_date            = prefs.get("lastEnergyDate") or str(_today())
+        self._energy_dirty        = False  # a baseline changed since the last save
+        self._energy_saved_at     = 0.0    # time.time() of the last good save
+        self._energy_save_blocked = False  # True: the file could not be loaded or kept aside
+        self._energy_save_failing = False  # a save failed and was reported; quiet until one works
+        self._clock_back_warned   = None   # last_date the clock-back warning was given for
         self.power_alert_active   = {}   # {dev_id: bool}
         self.triggers             = []   # active Indigo trigger objects
         self.var_folder_id        = None # lazy-created ShellyDirect variable folder
@@ -2921,19 +2965,11 @@ class Plugin(indigo.PluginBase):
               # exception outside the per-device loop (e.g. devices.iter
               # hiccup) used to kill polling silently for the rest of the run.
               try:
-                today_str = str(date.today())
-                if today_str != self.last_date:
-                    try:
-                        self._midnight_reset(today_str)
-                    except Exception as exc:
-                        log(f"Midnight reset error: {exc}", level="ERROR")
-                    self.last_date = today_str
-                    self.pluginPrefs["lastEnergyDate"] = today_str   # survive a restart
-                    with self._energy_lock:                          # survive a CRASH (v3.14)
-                        self.energy_data.setdefault("__meta__", {})["last_date"] = today_str
+                self._check_date_change(str(_today()))
 
                 now = time.time()
                 self._note_tick(now)
+                self._save_energy_if_dirty(now)
 
                 # Webhook health check every 6 hours
                 if (now - self.last_webhook_check) >= 21600:
@@ -6143,16 +6179,12 @@ class Plugin(indigo.PluginBase):
             # Energy is cumulative — only update from a REAL reading. A missing
             # aenergy.total (partial response, mid-reboot) must not fabricate a 0,
             # which would zero the baseline and corrupt today/month kWh.
-            total_wh = self._get_total_wh(data.get("aenergy") or {}, "total")
+            total_wh = Plugin._energy_wh(data.get("aenergy") or {}, "total")
             if total_wh is not None:
                 today_kwh, month_kwh = self._calc_energy(dev.id, total_wh)
-                kv += [
-                    {"key": "energyKwhToday",   "value": round(today_kwh, 4),
-                     "uiValue": f"{today_kwh:.3f} kWh"},
-                    {"key": "energyKwhMonth",   "value": round(month_kwh, 4),
-                     "uiValue": f"{month_kwh:.3f} kWh"},
-                ]
-                mirror["kwh_today"] = f"{today_kwh:.4f}"
+                kv += energy_state_list(today_kwh, month_kwh)
+                if today_kwh is not None:
+                    mirror["kwh_today"] = f"{today_kwh:.4f}"
             else:
                 self.logger.debug(f'[{dev.name}] no aenergy.total this poll — energy preserved')
 
@@ -6732,7 +6764,7 @@ class Plugin(indigo.PluginBase):
                 if er.status_code == 200:
                     emdata = er.json() or {}
                     total_wh = (self._em_total_wh(emdata) if is_3phase
-                                else self._get_total_wh(emdata, "total_act_energy"))
+                                else Plugin._energy_wh(emdata, "total_act_energy"))
             except Exception:
                 pass
 
@@ -6753,13 +6785,9 @@ class Plugin(indigo.PluginBase):
             # fabricating a 0 that would zero the baseline (phantom kWh spike).
             if total_wh is not None:
                 today_kwh, month_kwh = self._calc_energy(dev.id, total_wh)
-                kv += [
-                    {"key": "energyKwhToday",  "value": round(today_kwh, 4),
-                     "uiValue": f"{today_kwh:.3f} kWh"},
-                    {"key": "energyKwhMonth",  "value": round(month_kwh, 4),
-                     "uiValue": f"{month_kwh:.3f} kWh"},
-                ]
-                mirror["kwh_today"] = f"{today_kwh:.4f}"
+                kv += energy_state_list(today_kwh, month_kwh)
+                if today_kwh is not None:
+                    mirror["kwh_today"] = f"{today_kwh:.4f}"
             else:
                 self.logger.debug(f'[{dev.name}] no EMData/EM1Data total this poll — energy preserved')
 
@@ -6899,10 +6927,10 @@ class Plugin(indigo.PluginBase):
         """Cumulative Wh from a 3-phase EMData.GetStatus payload. Prefers the
         documented `total_act`; falls back to summing the per-phase totals when
         ALL three are present (v3.12 — never fabricate a partial sum)."""
-        total = Plugin._get_total_wh(emdata, "total_act")
+        total = Plugin._energy_wh(emdata, "total_act")
         if total is not None:
             return total
-        phases = [Plugin._get_total_wh(emdata, f"{p}_total_act_energy")
+        phases = [Plugin._energy_wh(emdata, f"{p}_total_act_energy")
                   for p in ("a", "b", "c")]
         if all(v is not None for v in phases):
             return float(sum(phases))
@@ -6919,12 +6947,29 @@ class Plugin(indigo.PluginBase):
         if not isinstance(container, dict):
             return None
         raw = container.get(key)
-        if raw is None:
+        if raw is None or isinstance(raw, bool):
+            # A bool is not a reading: float(True) is 1.0.
             return None
         try:
-            return float(raw)
+            value = float(raw)
         except (ValueError, TypeError):
             return None
+        # NaN or infinity is not a reading either. Python's json accepts both,
+        # and a NaN taken as an energy baseline read 0 kWh for ever.
+        return value if math.isfinite(value) else None
+
+    @staticmethod
+    def _energy_wh(container, key):
+        """A cumulative energy counter in Wh, or None when it is unknown.
+
+        As _get_total_wh, and a negative total is unknown too: a lifetime
+        counter cannot run below zero. Kept apart from _get_total_wh because
+        that one also reads values that are rightly negative (signal strength,
+        temperature, power on an EM channel that exports)."""
+        value = Plugin._get_total_wh(container, key)
+        if value is None or value < 0:
+            return None
+        return value
 
     def _rget(self, url, params=None, timeout=None):
         """requests.get() for a Shelly: digest auth when configured, and HTTPS
@@ -7497,18 +7542,46 @@ class Plugin(indigo.PluginBase):
         return os.path.join(path, "energy_data.json")
 
     def _load_energy_data(self):
+        path = None
         try:
             path = self._energy_data_path()
             if os.path.exists(path):
                 with open(path, encoding="utf-8") as f:
-                    self.energy_data = json.load(f)
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError(f"it holds a {type(data).__name__}, not a table of devices")
+                self.energy_data = data
                 meta = self.energy_data.get("__meta__", {})
                 if isinstance(meta, dict) and meta.get("last_date"):
                     self.last_date = meta["last_date"]
                 self.logger.debug(f"Energy data loaded ({len(self.energy_data)} device(s))")
         except Exception as exc:
-            log(f"Could not load energy data: {exc} - starting fresh", level="WARNING")
             self.energy_data = {}
+            self._keep_unreadable_energy_file(path, exc)
+
+    def _keep_unreadable_energy_file(self, path, exc):
+        """An energy file that cannot be read is kept aside under a dated name
+        beside it, never overwritten: the next save would otherwise replace it
+        and every baseline and day of history in it with a fresh, empty file.
+        If it cannot be moved, nothing is saved this run, so it stays as it is."""
+        if not path or not os.path.exists(path):
+            self._energy_save_blocked = True
+            log(f"The energy file could not be read ({exc}). Energy figures will "
+                f"not be saved until the plugin is restarted.", level="ERROR")
+            return
+        try:
+            aside = _corrupt_copy_path(path, str(_today()))
+            os.replace(path, aside)
+        except OSError as err:
+            self._energy_save_blocked = True
+            log(f"The energy file {os.path.basename(path)} could not be read ({exc}) "
+                f"and could not be kept aside ({err}). It is left as it is, and energy "
+                f"figures will not be saved until the plugin is restarted.", level="ERROR")
+            return
+        log(f"The energy file could not be read ({exc}). It is kept beside the new one "
+            f"as {os.path.basename(aside)}. Today's and this month's energy count "
+            f"afresh from the next reading, and the daily history starts empty.",
+            level="ERROR")
 
     def _prune_energy_data(self):
         """Drop energy baselines belonging to devices that no longer exist.
@@ -7519,6 +7592,12 @@ class Plugin(indigo.PluginBase):
         """
         live = {str(dev.id) for dev in indigo.devices.iter("self")}
         with self._energy_lock:
+            if not live and any(k != "__meta__" for k in self.energy_data):
+                # No devices at all is far more likely a device list that has
+                # not loaded than every device deleted. Pruning against it
+                # would wipe every baseline and day of history.
+                self.logger.debug("energy data prune skipped: the device list is empty")
+                return []
             orphans = [k for k in self.energy_data
                        if k != "__meta__" and k not in live]
             for key in orphans:
@@ -7558,11 +7637,18 @@ class Plugin(indigo.PluginBase):
         temporary file beside it, is flushed to disk, and os.replace swaps it
         in, so the file on disk is always either the old copy or the new one.
         The file keeps its permissions. One save at a time.
+
+        Never over a file that failed to load and could not be kept aside
+        (_keep_unreadable_energy_file). A failed save marks the data unsaved so
+        the tick tries again, and warns once until a save succeeds.
         """
+        if getattr(self, "_energy_save_blocked", False):
+            return False
         tmp = None
         try:
             with self._energy_lock:
                 snapshot = json.dumps(self.energy_data, indent=2)
+                self._energy_dirty = False
             with self._energy_save_lock:
                 path = self._energy_data_path()
                 try:
@@ -7578,8 +7664,15 @@ class Plugin(indigo.PluginBase):
                 os.chmod(tmp, mode)
                 os.replace(tmp, path)
                 tmp = None
+            self._energy_saved_at     = time.time()
+            self._energy_save_failing = False
+            return True
         except Exception as exc:
-            log(f"Could not save energy data: {exc}", level="WARNING")
+            self._energy_dirty = True
+            if not getattr(self, "_energy_save_failing", False):
+                self._energy_save_failing = True
+                log(f"Could not save energy data: {exc}", level="WARNING")
+            return False
         finally:
             if tmp:
                 try:
@@ -7588,9 +7681,21 @@ class Plugin(indigo.PluginBase):
                     pass
 
     def _calc_energy(self, dev_id, total_wh):
+        """Today's and this month's kWh from a lifetime counter reading in Wh.
+
+        Returns (today_kwh, month_kwh). Either is None when there is no figure
+        for that period this time (an unknown reading, or a held low reading
+        whose last good figure belongs to an earlier day or month): the caller
+        then writes nothing for it rather than a made-up value. A first-ever
+        reading of 0 is held until a second reading agrees, and reads 0 meanwhile.
+        """
         key       = str(dev_id)
-        today_str = str(date.today())
+        today_str = str(_today())
         month_str = today_str[:7]
+        if (isinstance(total_wh, bool) or not isinstance(total_wh, (int, float))
+                or not math.isfinite(total_wh) or total_wh < 0):
+            # Unknown, and an unknown never sets or moves a baseline.
+            return None, None
         with self._energy_lock:
             entry = self.energy_data.get(key, {})
 
@@ -7628,11 +7733,30 @@ class Plugin(indigo.PluginBase):
                     entry["month_baseline_wh"] = undo.get("month_baseline_wh",
                                                           undo["day_baseline_wh"])
                     entry.pop("reset_undo", None)
+                    self._energy_dirty = True
                     log(f"[dev {dev_id}] cumulative energy is back to {total_wh:.1f} Wh — "
                         f"the earlier counter reset was a glitch; baselines restored",
                         level="WARNING")
 
             have_baseline = "day_baseline_wh" in entry
+            # Dates compare as ISO strings. A stored day LATER than today means
+            # the clock stepped back: it still counts as today, so nothing rolls
+            # over and nothing is banked twice when the clock comes right.
+            day_current   = str(entry.get("day_date") or "") >= today_str
+            figures_day   = str(entry.get("last_kwh_date") or "")
+
+            # A reading a little BELOW the last one this day is an older status
+            # applied late (the poll thread and the link thread each apply what
+            # they hold), not a fall: count from the last total, so today's
+            # figure never steps back by a few Wh. A bigger fall is left to the
+            # rules below, which treat it as they always have.
+            last_total = entry.get("last_total_wh")
+            if (have_baseline and day_current and figures_day >= today_str
+                    and isinstance(last_total, (int, float))
+                    and not isinstance(last_total, bool)
+                    and last_total - ENERGY_JITTER_WH <= total_wh < last_total):
+                total_wh = float(last_total)
+
             is_low        = (have_baseline and
                              total_wh < entry.get("day_baseline_wh", 0) - ENERGY_JITTER_WH)
             if is_low:
@@ -7645,8 +7769,17 @@ class Plugin(indigo.PluginBase):
                         f"({total_wh:.1f} Wh < baseline {entry.get('day_baseline_wh', 0):.1f} Wh) — "
                         f"holding for confirmation, energy preserved this poll",
                         level="WARNING")
-                    return (entry.get("last_today_kwh", 0.0),
-                            entry.get("last_month_kwh", 0.0))
+                    # The last good figures, but only for the day and month they
+                    # were worked out in. Yesterday's total is not today's. A file
+                    # from before last_kwh_date goes by the baseline's own dates.
+                    if figures_day:
+                        day_ok   = figures_day >= today_str
+                        month_ok = figures_day[:7] >= month_str
+                    else:
+                        day_ok   = day_current
+                        month_ok = str(entry.get("month_date") or "") >= month_str
+                    return (entry.get("last_today_kwh", 0.0) if day_ok else None,
+                            entry.get("last_month_kwh", 0.0) if month_ok else None)
                 # Second strike — believe it and re-baseline both windows.
                 log(f"[dev {dev_id}] cumulative energy still low ({total_wh:.1f} Wh) — "
                     f"treating as a genuine counter reset and re-baselining",
@@ -7665,15 +7798,43 @@ class Plugin(indigo.PluginBase):
                 entry["month_date"]        = month_str
                 entry["last_today_kwh"]    = 0.0
                 entry["last_month_kwh"]    = 0.0
+                entry["last_kwh_date"]     = today_str
+                entry["last_total_wh"]     = total_wh
                 self.energy_data[key]      = entry
+                self._energy_dirty         = True
                 return 0.0, 0.0
             # Reading is back at or above the baseline — any suspicion was a glitch.
             entry.pop("pending_reset_wh", None)
 
-            if not have_baseline:
+            if have_baseline:
+                entry.pop("provisional_wh", None)
+            elif total_wh == 0 and "provisional_wh" not in entry:
+                # A first-ever reading of 0 may be the phantom 0 a Shelly can
+                # report for one poll. Taken as the baseline, the next real
+                # reading would show the whole lifetime total as today's energy.
+                # Hold it until a second reading agrees. Today and this month
+                # read 0 meanwhile, which is true whichever way it goes.
+                entry["provisional_wh"] = 0.0
+                self.energy_data[key]   = entry
+                return 0.0, 0.0
+            elif "provisional_wh" in entry:
+                prov = entry.pop("provisional_wh")
+                if isinstance(prov, (int, float)) and total_wh <= prov + ENERGY_FIRST_AGREE_WH:
+                    # The second reading agrees: a counter that really started at 0.
+                    total_base = float(prov)
+                else:
+                    total_base = total_wh    # the 0 was a phantom
+                entry["day_baseline_wh"]   = total_base
+                entry["day_date"]          = today_str
+                entry["month_baseline_wh"] = total_base
+                entry["month_date"]        = month_str
+                self._energy_dirty         = True
+
+            if "day_baseline_wh" not in entry:
                 entry["day_baseline_wh"] = total_wh
                 entry["day_date"]        = today_str
-            elif entry.get("day_date") != today_str:
+                self._energy_dirty       = True
+            elif have_baseline and not day_current:
                 # v3.12: this device MISSED its _midnight_reset (offline at the
                 # boundary, or the plugin was down). The old code kept
                 # accumulating onto the stale baseline — yesterday's usage
@@ -7689,7 +7850,7 @@ class Plugin(indigo.PluginBase):
                 # then reads as a real daily total everywhere downstream. Re-baseline
                 # either way; just don't invent the history.
                 banked_days = _days_between(entry.get("day_date", ""), today_str)
-                if banked_days is not None and banked_days <= STALE_BANK_MAX_DAYS:
+                if banked_days is not None and 0 < banked_days <= STALE_BANK_MAX_DAYS:
                     entry.setdefault("history", []).append({
                         "date": entry.get("day_date", ""),
                         "kwh":  round(stale_kwh, 4),
@@ -7702,14 +7863,17 @@ class Plugin(indigo.PluginBase):
                         level="WARNING")
                 entry["day_baseline_wh"] = total_wh
                 entry["day_date"]        = today_str
+                self._energy_dirty       = True
 
             if "month_baseline_wh" not in entry:
                 entry["month_baseline_wh"] = total_wh
                 entry["month_date"]        = month_str
-            elif entry.get("month_date") != month_str:
+                self._energy_dirty         = True
+            elif str(entry.get("month_date") or "") < month_str:
                 # Same in-place rollover for the month boundary (v3.12).
                 entry["month_baseline_wh"] = total_wh
                 entry["month_date"]        = month_str
+                self._energy_dirty         = True
 
             today_kwh = max(0.0, (total_wh - entry["day_baseline_wh"])   / 1000.0)
             month_kwh = max(0.0, (total_wh - entry["month_baseline_wh"]) / 1000.0)
@@ -7717,13 +7881,55 @@ class Plugin(indigo.PluginBase):
             # last known-good pair instead of fabricating a 0.
             entry["last_today_kwh"] = today_kwh
             entry["last_month_kwh"] = month_kwh
+            entry["last_kwh_date"]  = today_str   # the day these figures belong to
+            entry["last_total_wh"]  = total_wh    # the last total applied, for the step-back test
             self.energy_data[key]   = entry
         return today_kwh, month_kwh
+
+    def _check_date_change(self, today_str):
+        """The tick's date test: run the midnight reset once the date moves on.
+
+        Compared as ISO date strings, so a date EARLIER than the stored one (the
+        Mac's clock stepped back across midnight) runs nothing: a reset there
+        would move every baseline to the earlier day and bank the same day
+        twice once the clock came right. The reset simply waits until the clock
+        passes the stored date again, and the Event Log says so once.
+        """
+        if today_str == self.last_date:
+            return False
+        if today_str < str(self.last_date or ""):
+            if getattr(self, "_clock_back_warned", None) != self.last_date:
+                self._clock_back_warned = self.last_date
+                log(f"The Mac's clock reads {today_str}, earlier than the energy day "
+                    f"{self.last_date}. The daily energy reset waits until the clock "
+                    f"reaches {self.last_date} again.", level="WARNING")
+            return False
+        self._clock_back_warned = None
+        try:
+            self._midnight_reset(today_str)
+        except Exception as exc:
+            log(f"Midnight reset error: {exc}", level="ERROR")
+        self.last_date = today_str
+        self.pluginPrefs["lastEnergyDate"] = today_str   # survive a restart
+        with self._energy_lock:                          # survive a CRASH (v3.14)
+            self.energy_data.setdefault("__meta__", {})["last_date"] = today_str
+        return True
+
+    def _save_energy_if_dirty(self, now):
+        """Save energy_data.json when a baseline changed, at most every
+        ENERGY_SAVE_MIN_SECS, so a crash costs minutes of changes, not a day."""
+        if not getattr(self, "_energy_dirty", False):
+            return False
+        if (now - getattr(self, "_energy_saved_at", 0.0)) < ENERGY_SAVE_MIN_SECS:
+            return False
+        self._energy_saved_at = now   # a failed save waits its turn too
+        return self._save_energy_data()
 
     def _midnight_reset(self, today_str):
         month_str = today_str[:7]
         self._log_activity(f"Date changed to {today_str} - resetting daily energy baselines")
         energy_types = {"shellyRelay", "shellyEM"}
+        stale = []   # devices whose gap was too long to bank as one day
         for dev in indigo.devices.iter("self"):
             if dev.deviceTypeId not in energy_types:
                 continue
@@ -7736,7 +7942,8 @@ class Plugin(indigo.PluginBase):
             # _calc_energy -- has nothing to bank, and banking again wrote a
             # second, near-zero history row for the same date.
             with self._energy_lock:
-                already = self.energy_data.get(str(dev.id), {}).get("day_date") == today_str
+                already = str(self.energy_data.get(str(dev.id), {}).get("day_date")
+                              or "") >= today_str
             if already:
                 self.logger.debug(f"[{dev.name}] Midnight: already rolled over to {today_str}")
                 continue
@@ -7769,12 +7976,12 @@ class Plugin(indigo.PluginBase):
                     else:
                         emchan = self._pref_int(dev.pluginProps, "channel_id", 0)
                         er = self._rget(f"http://{ip}/rpc/EM1Data.GetStatus?id={emchan}")
-                        total_wh = self._get_total_wh(er.json() or {}, "total_act_energy") \
+                        total_wh = Plugin._energy_wh(er.json() or {}, "total_act_energy") \
                                    if er.status_code == 200 else None
                 else:
                     chan = self._pref_int(dev.pluginProps, "channel_id", 0)
                     sr   = self._rget(f"http://{ip}/rpc/Switch.GetStatus?id={chan}")
-                    total_wh = self._get_total_wh((sr.json() or {}).get("aenergy") or {}, "total") \
+                    total_wh = Plugin._energy_wh((sr.json() or {}).get("aenergy") or {}, "total") \
                                if sr.status_code == 200 else None
 
                 # No real reading at the boundary (timeout, non-200, missing field)?
@@ -7792,9 +7999,20 @@ class Plugin(indigo.PluginBase):
                         f'or unreachable) — baseline left unchanged')
                     continue
 
-                key = str(dev.id)
+                key          = str(dev.id)
+                rebaselined  = False
+                month_rolled = False
                 with self._energy_lock:
                     entry = self.energy_data.get(key, {})
+
+                    # Looked at again under the lock: a poll on another thread
+                    # may have rolled this device over while the read above was
+                    # in flight, and banking again would write a second row
+                    # dated today.
+                    if str(entry.get("day_date") or "") >= today_str:
+                        self.logger.debug(
+                            f"[{dev.name}] Midnight: rolled over by a poll meanwhile")
+                        continue
 
                     # v3.19.0: a reading BELOW the running baseline is the
                     # phantom-zero shape (a plug reporting aenergy.total 0).
@@ -7810,24 +8028,59 @@ class Plugin(indigo.PluginBase):
                             f'- not trusted, left for the next poll to confirm')
                         continue
 
-                    # Append yesterday's total to rolling history before resetting
-                    yesterday_kwh = max(0.0, (total_wh - entry.get("day_baseline_wh", total_wh)) / 1000.0)
-                    if "history" not in entry:
-                        entry["history"] = []
-                    entry["history"].append({
-                        "date": entry.get("day_date", ""),
-                        "kwh":  round(yesterday_kwh, 4),
-                    })
-                    # Keep only the last HISTORY_DAYS entries
-                    entry["history"] = entry["history"][-HISTORY_DAYS:]
+                    # No baseline yet and a 0: possibly the phantom 0. Leave
+                    # it for _calc_energy, which holds a first 0 until a second
+                    # reading agrees.
+                    if base is None and total_wh == 0:
+                        continue
+
+                    # Bank yesterday's total as a history row, but only a real
+                    # one: a baseline with a date, from at most
+                    # STALE_BANK_MAX_DAYS ago (the same cap the in-place
+                    # rollover uses). After a plugin stop of several days the
+                    # whole gap would otherwise read as one day's use.
+                    day_date = str(entry.get("day_date") or "")
+                    if base is not None and day_date:
+                        yesterday_kwh = max(0.0, (total_wh - base) / 1000.0)
+                        banked_days   = _days_between(day_date, today_str)
+                        if banked_days is not None and 0 < banked_days <= STALE_BANK_MAX_DAYS:
+                            entry.setdefault("history", []).append({
+                                "date": day_date,
+                                "kwh":  round(yesterday_kwh, 4),
+                            })
+                            # Keep only the last HISTORY_DAYS entries
+                            entry["history"] = entry["history"][-HISTORY_DAYS:]
+                        elif yesterday_kwh > 0:
+                            stale.append(dev.name)
 
                     entry["day_baseline_wh"] = total_wh
                     entry["day_date"]        = today_str
-                    if entry.get("month_date") != month_str:
+                    if ("month_baseline_wh" not in entry
+                            or str(entry.get("month_date") or "") < month_str):
+                        month_rolled = str(entry.get("month_date") or "") < month_str
                         entry["month_baseline_wh"] = total_wh
                         entry["month_date"]        = month_str
                         self._log_activity(f'[{dev.name}] Monthly baseline reset for {month_str}')
+                    # The figures the reading gives now, dated, so a held low
+                    # reading later today never shows yesterday's total.
+                    entry["last_today_kwh"] = 0.0
+                    entry["last_month_kwh"] = max(
+                        0.0, (total_wh - entry["month_baseline_wh"]) / 1000.0)
+                    entry["last_kwh_date"]  = today_str
+                    entry["last_total_wh"]  = total_wh
                     self.energy_data[key] = entry
+                    rebaselined = True
+
+                # Today starts at 0 now, not at the next poll: until then the
+                # state showed yesterday's total as today's. Only for a device
+                # whose baseline was just taken, and never once stopping.
+                if rebaselined and not _is_stopping(self):
+                    kv = energy_state_list(0.0, 0.0 if month_rolled else None)
+                    try:
+                        dev.updateStatesOnServer(kv)
+                    except Exception as exc:
+                        self.logger.debug(
+                            f"[{dev.name}] Midnight: today's energy not written: {exc}")
 
             except (requests.exceptions.ConnectionError,
                     requests.exceptions.Timeout) as exc:
@@ -7841,6 +8094,15 @@ class Plugin(indigo.PluginBase):
                 # Anything that is NOT a network failure is still a real
                 # problem and keeps its colour.
                 log(f'[{dev.name}] Midnight reset failed: {exc}', level="WARNING")
+
+        if stale:
+            names = sorted(stale)
+            joined = names[0] if len(names) == 1 else \
+                f"{', '.join(names[:-1])} and {names[-1]}"
+            log(f"Midnight: the energy baseline of {joined} was more than "
+                f"{STALE_BANK_MAX_DAYS} days old, so the use over that gap was not "
+                f"recorded as one day's history. Today counts from midnight as usual.",
+                level="WARNING")
 
         # v3.19.0: record the date WITH the baselines it describes. It was set
         # after this save, in memory only, so a crash before the next save made

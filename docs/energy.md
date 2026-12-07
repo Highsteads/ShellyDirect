@@ -9,13 +9,20 @@ A Shelly Relay with **Has Power Monitoring (PM)** ticked, and every Shelly Energ
 
 ## How it is counted
 
-Each Shelly keeps a running total of all the energy it has ever measured. At midnight the plugin notes that total, and **Energy Today** is how far it has gone up since. **Energy This Month** works the same way from the first of the month.
+Each Shelly keeps a running total of all the energy it has ever measured. At midnight the plugin notes that total, sets **Energy Today** to 0 straight away, and from then on shows how far the total has gone up since. **Energy This Month** works the same way from the first of the month. Energy Today never steps back during the day: a reading a few watt-hours behind the last one is an older reading arriving late, and the figure stays where it was.
 
 The plugin takes care of the awkward cases:
 
 - **A power cut can set a Shelly's total back to zero.** When the total goes down, the plugin waits for a second reading before it believes it, because a single low reading is more often a glitch than a real reset. Meanwhile it keeps the last good figures. If the total later climbs back to where it was, the plugin decides the reset was a glitch after all, puts the old figures back, and says so in the Event Log.
-- **A reading that arrives without its total** keeps the last good figures rather than counting it as zero.
-- **A Shelly that is away at midnight**, such as a plug switched off at the wall, keeps its old figures until it answers again. The plugin then starts the new day from that reading, and adds the time it missed to the history as one day. If it was away for more than two days, that energy is left out of the history, rather than written down as one very large day.
+- **While it waits after midnight**, a low reading shows only today's figure, never yesterday's. If the plug has not yet given a good reading today, Energy Today keeps what it showed until it does.
+- **A reading that arrives without its total**, or with a total that makes no sense (below zero, or not a number at all), keeps the last good figures rather than counting it as zero.
+- **A new device whose very first reading is 0** waits for a second reading before it starts counting, so a Shelly that reports 0 once by mistake cannot make its whole lifetime total show as today's energy.
+- **A Shelly that is away at midnight**, such as a plug switched off at the wall, keeps its old figures until it answers again. The plugin then starts the new day from that reading, and adds the time it missed to the history as one day. If it was away for more than two days, that energy is left out of the history, rather than written down as one very large day. The same rule applies when the plugin itself was stopped over midnight for more than two days, and the Event Log names the devices once.
+- **If the Mac's clock goes back past midnight**, the plugin does not start a new day. It says so once in the Event Log and carries on with the day it had until the clock catches up.
+
+## Where the figures are kept
+
+The plugin keeps each device's starting totals and history in `energy_data.json`, in the plugin's folder under Indigo's **Preferences/Plugins**. It saves the file at midnight, when it stops, and within five minutes of any starting total changing, so a crash loses minutes at most. If the file cannot be read when the plugin starts, the Event Log says so, the old file is kept beside the new one under a name such as `energy_data.json.corrupt-2026-12-07`, and the figures count afresh from the next reading. If the plugin cannot even move the old file out of the way, it leaves it untouched and saves nothing until it is restarted.
 
 ## Thirty days of history
 

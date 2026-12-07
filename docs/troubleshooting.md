@@ -90,6 +90,7 @@ The sensor was asleep when the plugin tried to set it up. Press the sensor's but
 - After a power cut, the plugin waits for a second reading before it believes a Shelly's total has gone back to zero, so the figure holds still for one check.
 - If the log says an earlier counter reset was a glitch and the baselines are restored, the plugin has already put it right.
 - A plug that was away over midnight starts its new day when it next answers.
+- If the Event Log says the energy file could not be read, the figures count afresh from that start, and the old file is kept beside the new one, so nothing is thrown away.
 
 The [Energy tracking](energy.md) page explains how the figures are worked out.
 

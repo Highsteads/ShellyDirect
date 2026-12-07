@@ -27,6 +27,16 @@ from datetime import date, timedelta
 import pytest
 
 
+# The plugin reads the date through plugin._today(); pin it, so no test here
+# depends on the host's clock, its time zone or a run that crosses midnight.
+PINNED_DAY = date(2026, 12, 7)
+
+
+@pytest.fixture(autouse=True)
+def _pinned_day(plugin_mod, monkeypatch):
+    monkeypatch.setattr(plugin_mod, "_today", lambda: PINNED_DAY)
+
+
 # The real _calc_energy is pulled off the Plugin class by conftest's loader in the
 # other suites; here we bind the unbound functions onto a minimal host so the test
 # exercises the shipped implementation rather than a paraphrase of it.
@@ -139,7 +149,7 @@ def test_stale_baseline_is_not_banked_as_one_day(host):
     """A device offline for months must not write months of kWh as one day."""
     key = "7"
     host._calc_energy(7, 150_000.0)
-    long_ago = str(date.today() - timedelta(days=84))
+    long_ago = str(PINNED_DAY - timedelta(days=84))
     host.energy_data[key]["day_date"] = long_ago          # simulate the offline gap
 
     host._calc_energy(7, 400_000.0)                       # device returns
@@ -152,7 +162,7 @@ def test_normal_overnight_rollover_still_banks(host):
     """The ordinary one-day rollover must keep working."""
     key = "8"
     host._calc_energy(8, 10_000.0)
-    host.energy_data[key]["day_date"] = str(date.today() - timedelta(days=1))
+    host.energy_data[key]["day_date"] = str(PINNED_DAY - timedelta(days=1))
     host._calc_energy(8, 13_500.0)
     hist = host.energy_data[key].get("history", [])
     assert len(hist) == 1

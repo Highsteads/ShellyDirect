@@ -14,6 +14,18 @@ from __future__ import annotations
 
 import threading
 import types
+from datetime import date, timedelta
+
+import pytest
+
+# The plugin reads the date through plugin._today(); pin it, so no test here
+# depends on the host's clock, its time zone or a run that crosses midnight.
+PINNED_DAY = date(2026, 12, 7)
+
+
+@pytest.fixture(autouse=True)
+def _pinned_day(plugin_mod, monkeypatch):
+    monkeypatch.setattr(plugin_mod, "_today", lambda: PINNED_DAY)
 
 
 class FakeDev:
@@ -148,20 +160,19 @@ def _energy_self(data):
 def test_missed_midnight_rolls_over_in_place(plugin_mod):
     """Device offline at midnight: the first poll of the new day must bank the
     stale day as a history row and re-baseline — not keep accumulating."""
-    from datetime import date, timedelta
     # YESTERDAY, not an arbitrary far-past date: the scenario this test describes
     # is a device offline across ONE midnight. v3.16.2 stopped banking a history
     # row when the baseline is more than STALE_BANK_MAX_DAYS old, because a device
     # offline for months was writing months of accumulation as a single day — see
     # test_months_stale_baseline_is_not_banked below.
-    yesterday = str(date.today() - timedelta(days=1))
+    yesterday = str(PINNED_DAY - timedelta(days=1))
     data = {"55": {"day_baseline_wh": 1000.0, "day_date": yesterday,
                    "month_baseline_wh": 500.0, "month_date": "2020-01",
                    "history": []}}
     receiver = _energy_self(data)
     today_kwh, month_kwh = plugin_mod.Plugin._calc_energy(receiver, 55, 3500.0)
     entry = data["55"]
-    assert entry["day_date"] == str(date.today())
+    assert entry["day_date"] == str(PINNED_DAY)
     assert entry["day_baseline_wh"] == 3500.0
     assert today_kwh == 0.0, "new day starts from the fresh baseline"
     # the stale period banked against its recorded date
@@ -174,8 +185,7 @@ def test_missed_midnight_rolls_over_in_place(plugin_mod):
 def test_months_stale_baseline_is_not_banked(plugin_mod):
     """v3.16.2: a device offline for months must re-baseline WITHOUT writing
     months of accumulation as a single day's history row."""
-    from datetime import date, timedelta
-    long_ago = str(date.today() - timedelta(days=84))
+    long_ago = str(PINNED_DAY - timedelta(days=84))
     data = {"56": {"day_baseline_wh": 1000.0, "day_date": long_ago,
                    "month_baseline_wh": 1000.0, "month_date": long_ago[:7],
                    "history": []}}
@@ -187,8 +197,7 @@ def test_months_stale_baseline_is_not_banked(plugin_mod):
 
 
 def test_same_day_accumulation_unchanged(plugin_mod):
-    from datetime import date
-    today = str(date.today())
+    today = str(PINNED_DAY)
     data = {"55": {"day_baseline_wh": 1000.0, "day_date": today,
                    "month_baseline_wh": 1000.0, "month_date": today[:7]}}
     receiver = _energy_self(data)
@@ -205,8 +214,7 @@ def test_counter_reset_still_rebaselines(plugin_mod):
     v3.16.2: it now takes TWO consecutive low readings. A single low sample is
     indistinguishable from a device reporting a phantom `aenergy.total: 0`, which
     used to zero the baseline and publish the lifetime total as today's usage."""
-    from datetime import date
-    today = str(date.today())
+    today = str(PINNED_DAY)
     data = {"55": {"day_baseline_wh": 5000.0, "day_date": today,
                    "month_baseline_wh": 5000.0, "month_date": today[:7]}}
     receiver = _energy_self(data)

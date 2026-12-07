@@ -292,7 +292,7 @@ def test_the_real_tick_does_not_mark_devices_offline_after_a_sleep(rig, monkeypa
 
     p.StopThread          = Stop
     p.sleep               = sleep
-    p.last_date           = str(mod.date.today())
+    p.last_date           = str(mod._today())
     p.last_webhook_check  = rig.clock.now + 1e9
     p._price_checked      = rig.clock.now + 1e9
     p._links_checked      = rig.clock.now + 1e9
