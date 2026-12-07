@@ -21,11 +21,11 @@ After the Mac sleeps or the plugin is held up, devices are no longer all marked 
 
 ## 4.5.7 — 7 December 2026
 
-The check that the right Shelly is at an address is now closed in the places it had gaps. A plug that comes back after an outage is checked before its first reading is used, so if a different Shelly has taken its address in the meantime nothing from it is written to your device. A live connection is judged for each device by its own Shelly, and a message from the wrong one is no longer counted. If you correct a device's address, an old "wrong device" refusal is cleared at once and the new address is checked straight away. A Shelly whose identity cannot be read is treated as unknown, never as wrong, so a healthy plug is not refused because of one unreadable answer.
+The check that the right Shelly is at an address is now closed in the places it had gaps. A plug that comes back after missing three or more polls is checked before its first reading is used, so if a different Shelly has taken its address in the meantime nothing from it is written to your device. A live connection is judged for each device by its own Shelly, and a message from the wrong one is no longer counted. If you correct a device's address, an old "wrong device" refusal is cleared at once and the new address is checked straight away. A Shelly whose identity cannot be read is treated as unknown, never as wrong, so a healthy plug is not refused because of one unreadable answer.
 
-**Accept Replaced Shellys** no longer trusts an old sighting. It used to refuse when the old Shelly had been seen on the network at any time since the plugin started. Now a sighting counts only if it is less than half an hour old, or if the old Shelly still answers when asked. After you accept a replacement, today's and this month's energy figures start again from the new Shelly, so they cannot jump or go negative.
+**Accept Replaced Shellys** no longer trusts an old sighting. It used to refuse when the old Shelly had been seen on the network at any time since the plugin started. Now a sighting counts only if it is less than half an hour old, or if the old Shelly still answers when asked. After you accept a replacement, today's and this month's energy figures start again from the new Shelly.
 
-**Discover Devices** moves every output of a multi-output Shelly together when its address changes, stops when the plugin stops, will not run twice at once, and says so in the Event Log when a scan hits an error.
+**Discover Shelly Devices** moves every output of a multi-output Shelly together when its address changes, stops when the plugin stops, will not run twice at once, and says so in the Event Log when a scan hits an error.
 
 A device with no stored identity will not adopt one that another device already holds. It says so once and carries on polling.
 
