@@ -7,6 +7,18 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.6 — 7 December 2026
+
+A command to a Shelly that already shows as offline is tried once, not twice. Before, every command to an unreachable Shelly held Indigo for about seven seconds while it was sent, waited for and sent again. Now it gives up after one try, about three seconds, and says so. A Shelly that shows as online is treated as before.
+
+**Turn Off After** left blank now means "leave the Shelly's own timer alone". With **Manage switch settings** ticked, a blank field used to be written to the Shelly as "no timer", which would have cleared the pulse timer of a relay that works a garage door or a gate. A blank field is now left out of what the plugin writes, and 0 still means never. The device dialog also refuses a value it cannot use (text, a negative number, a power limit under 1 W or over 10000 W, a current over 100 A, a timer over 10080 minutes), and a device that already holds such a value gets one warning and none of its settings written until the field is put right.
+
+**Lock Off** is honoured everywhere. A dimmer's Turn Off, Set Brightness to 0 and On For Seconds are refused on a locked device, and a stored value of the text "false" no longer counts as locked.
+
+The dialogs for Set Position, Set Tilt, Set Brightness and the colour actions check what you type, and a field that holds a variable (`%%v:12345%%`) is filled in when the action runs. A cover, tilt, brightness or colour action on a device with no address now says so in the Event Log.
+
+After a lost reply the plugin reads the Shelly back before deciding, as in 4.5.4. For **On For Seconds** that read-back now also needs the Shelly's timer to match the one asked for, so an output that was already on is not mistaken for the command having arrived.
+
 ## 4.5.5 — 7 December 2026
 
 **Update available** now means what it says. A Shelly keeps a list of the firmware on offer, and the plugin used to count anything in that list, so a plug with only a beta on offer read as having an update, and the version shown beside it was the last stable one it had ever listed, sometimes older than the one it was running. Now `sysUpdateAvailable` is true only when a stable version is on offer that is newer than the one the Shelly runs, compared as numbers. A beta never counts, and `sysUpdateVersion` goes blank when nothing is waiting. On the first check after you install this, expect every device with only a beta on offer to change from true to false.

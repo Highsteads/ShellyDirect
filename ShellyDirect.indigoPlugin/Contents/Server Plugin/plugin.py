@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5)
-# Date:        07-12-2026 20:19
-# Version:     4.5.5
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6)
+# Date:        07-12-2026 20:50
+# Version:     4.5.6
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -730,6 +730,54 @@ class _ReplyLost:
 REPLY_LOST = _ReplyLost()
 
 
+# requests refused to build the request at all (a malformed address): no
+# connection was tried, so nothing can have been sent.
+_NOT_BUILT_TYPES = (
+    requests.exceptions.InvalidURL,
+    requests.exceptions.MissingSchema,
+    requests.exceptions.InvalidSchema,
+    requests.exceptions.URLRequired)
+
+# Errors from requests or from the network layers below it.
+_TRANSPORT_TYPES = (
+    requests.exceptions.RequestException,
+    OSError,
+    urllib3.exceptions.HTTPError,
+    http.client.HTTPException)
+
+
+def request_may_have_left(exc):
+    """True when a failed request may have gone out on the network: an error
+    from requests or the layers below it, other than requests refusing to
+    build the request. Anything else (a programming error) happened on this
+    Mac, so it is a plain failure and there is nothing to read back.
+
+    This decides only how a failure is reported. It never allows a resend:
+    that is request_never_sent's decision alone."""
+    return (isinstance(exc, _TRANSPORT_TYPES)
+            and not isinstance(exc, _NOT_BUILT_TYPES))
+
+
+def reads_offline(dev):
+    """True only when the device's deviceOnline state reads False now. A
+    state that is missing or cannot be read is not "offline"."""
+    try:
+        online = dev.states.get("deviceOnline")
+    except Exception:
+        return False
+    return online is not None and as_bool(online, True) is False
+
+
+def once_if_offline(dev):
+    """Extra arguments for a command to this device: none for a device that
+    reads online, so a healthy command is sent exactly as before, and
+    retry=False for one that already reads offline. A plug that is off at the
+    wall then holds Indigo's callback thread for one timeout, not for two and
+    the wait between them. The one try is still made, at the full timeout: a
+    plug just switched on at the wall reads offline until its next poll."""
+    return {"retry": False} if reads_offline(dev) else {}
+
+
 def on_for_seconds_value(raw):
     """The Seconds of Turn On For N Seconds as a number above zero (whole
     seconds stay an int), or None when it is blank, text, zero, negative or
@@ -745,6 +793,108 @@ def on_for_seconds_value(raw):
     return int(value) if value == int(value) else value
 
 
+# How far the timer length a Shelly reports may sit from the seconds that were
+# sent and still count as the same timer.
+TIMER_MATCH_TOLERANCE = 0.05
+
+
+def timer_seen(status, toggle_after):
+    """"" when a Switch.GetStatus shows a timer running whose length is the
+    toggle_after that was sent. Otherwise what it shows instead, in words for
+    a warning. Any running timer is not enough: an earlier On For Seconds, or
+    the device's own auto-off, may still be counting down."""
+    if status.get("timer_started_at") is None:
+        return "with no timer running"
+    unread = "with a timer running whose length could not be read"
+    duration = status.get("timer_duration")
+    if isinstance(duration, bool) or isinstance(toggle_after, bool):
+        return unread
+    try:
+        length, asked = float(duration), float(toggle_after)
+    except (TypeError, ValueError):
+        return unread
+    if not math.isfinite(length):
+        return unread
+    if abs(length - asked) <= TIMER_MATCH_TOLERANCE:
+        return ""
+    return f"with a timer of {length:g} seconds running, not the {asked:g} asked for"
+
+
+# The whole-number fields of the plugin's own actions:
+# action id -> ((field id, label, lowest, highest, value when not set), ...).
+ACTION_LEVEL_FIELDS = {
+    "actionCoverGoToPosition": (("position",   "Position",   0, 100,  50),),
+    "actionCoverSetTilt":      (("tilt",       "Tilt",       0, 100,  50),),
+    "actionSetBrightness":     (("brightness", "Brightness", 0, 100, 100),),
+    "actionSetColor":          (("red",        "Red",        0, 255, 255),
+                                ("green",      "Green",      0, 255, 255),
+                                ("blue",       "Blue",       0, 255, 255),
+                                ("white",      "White",      0, 255,   0),
+                                ("brightness", "Brightness", 0, 100, 100)),
+}
+
+
+def action_level_value(raw):
+    """A whole-number action field as an int, or None when it is blank, text,
+    a decimal or not a finite number. The caller clamps it to the field's
+    range, as these actions always have."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        return int(raw) if isinstance(raw, (int, float)) else int(str(raw).strip())
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def action_field_text(plugin, raw):
+    """An action field with Indigo's %%v:id%% (variable) and %%d:id:state%%
+    (device state) markup filled in. A value with no markup is handed back
+    untouched, so a saved action sends what it always sent. When the markup
+    cannot be filled in, the text is handed back as it is, which no numeric
+    field accepts, so nothing is sent."""
+    if not isinstance(raw, str) or "%%" not in raw:
+        return raw
+    substitute = getattr(plugin, "substitute", None)
+    if substitute is None:
+        return raw
+    try:
+        filled = substitute(raw)
+    except Exception:
+        return raw
+    return filled if isinstance(filled, str) else raw
+
+
+def action_field_error(plugin, raw, parse, message):
+    """What is wrong with one action field when its dialog is saved ("" when
+    nothing is). Markup is checked for its form only, because the value it
+    stands for is not known until the action runs."""
+    if isinstance(raw, str) and "%%" in raw:
+        substitute = getattr(plugin, "substitute", None)
+        if substitute is None:
+            return message
+        try:
+            result = substitute(raw, validateOnly=True)
+            valid  = result[0] if isinstance(result, (tuple, list)) else result
+        except Exception:
+            return message
+        return "" if valid is True else message
+    return "" if parse(raw) is not None else message
+
+
+def action_levels(plugin, action, type_id):
+    """({field: value clamped to its range}, "") for one of the whole-number
+    actions, or (None, why) when a field is not a whole number."""
+    levels = {}
+    for field, label, low, high, default in ACTION_LEVEL_FIELDS[type_id]:
+        raw   = action.props.get(field, default)
+        value = action_level_value(action_field_text(plugin, raw))
+        if value is None:
+            return None, (f"{label} is {ascii(raw)[:40]}, and it must be a whole "
+                          f"number from {low} to {high}")
+        levels[field] = max(low, min(high, value))
+    return levels, ""
+
+
 # ---------------------------------------------------------------------------
 # Switch settings held on the device (v3.20.0)
 #
@@ -754,30 +904,107 @@ def on_for_seconds_value(raw):
 # ---------------------------------------------------------------------------
 INITIAL_STATES = ("off", "on", "restore_last", "match_input")
 
+# The widest values the dialog accepts. They are a guard against a slip of the
+# keyboard, not any one model's rating: the Shelly refuses what it cannot do,
+# and the plugin then says so.
+AUTO_OFF_MAX_MINUTES = 10080      # a week
+POWER_LIMIT_MAX_W    = 10000
+CURRENT_LIMIT_MAX_A  = 100
+
+# prop -> (label as the dialog shows it, what the dialog says about a bad value)
+SWITCH_SETTING_FIELDS = {
+    "auto_off_minutes": (
+        "Turn Off After (minutes)",
+        f"Enter the minutes as a number up to {AUTO_OFF_MAX_MINUTES}, such as 30, "
+        f"or 0.5 for 30 seconds. Use 0 for never, or leave it blank to leave the "
+        f"Shelly's own timer alone."),
+    "power_limit_w": (
+        "Cut Power Above (W)",
+        f"Enter the watts as a number from 1 to {POWER_LIMIT_MAX_W}, or leave it "
+        f"blank (or 0) to leave the Shelly's own limit alone."),
+    "current_limit_a": (
+        "Cut Power Above (A)",
+        f"Enter the amps as a number from 0.1 to {CURRENT_LIMIT_MAX_A}, or leave it "
+        f"blank (or 0) to leave the Shelly's own limit alone."),
+}
+
+
+def switch_setting(prop, raw):
+    """What one Manage Switch Settings field asks for, as (kind, value):
+
+    ("blank", None)  nothing typed, or a limit of 0 (which has always meant
+                     no limit from Indigo): the Shelly's own setting is left alone
+    ("never", None)  Turn Off After of 0: no automatic turn-off
+    ("set", value)   the value to hold on the Shelly (seconds, W or A)
+    ("bad", None)    not a usable number: nothing is written for it
+
+    It never raises, whatever reached the props."""
+    try:
+        if raw is None:
+            return ("blank", None)
+        text = str(raw).strip()
+        if not text:
+            return ("blank", None)
+        if isinstance(raw, bool):
+            return ("bad", None)
+        number = float(text)
+        if not math.isfinite(number) or number < 0:
+            return ("bad", None)
+        if prop == "auto_off_minutes":
+            if number == 0:
+                return ("never", None)
+            delay = round(number * 60, 1)
+            if delay <= 0 or number > AUTO_OFF_MAX_MINUTES:
+                return ("bad", None)     # under a twentieth of a second rounds to none
+            return ("set", delay)
+        if number == 0:
+            return ("blank", None)
+        if prop == "power_limit_w":
+            if number < 1 or number > POWER_LIMIT_MAX_W:
+                return ("bad", None)     # under 1 W would be sent as 0
+            return ("set", int(number))
+        if prop == "current_limit_a":
+            amps = round(number, 1)
+            if amps <= 0 or number > CURRENT_LIMIT_MAX_A:
+                return ("bad", None)
+            return ("set", amps)
+    except Exception:
+        pass
+    return ("bad", None)
+
+
+def switch_setting_problems(props):
+    """[(prop, value as stored)] for each Manage Switch Settings field that
+    holds something unusable, [] when Manage is unticked."""
+    try:
+        if not as_bool(props.get("manage_switch_settings"), False):
+            return []
+        return [(prop, props.get(prop)) for prop in SWITCH_SETTING_FIELDS
+                if switch_setting(prop, props.get(prop))[0] == "bad"]
+    except Exception:
+        return []
+
 
 def wanted_switch_config(props):
-    """The Switch.SetConfig fields this device's Indigo settings ask for."""
+    """The Switch.SetConfig fields this device's Indigo settings ask for.
+
+    Only what is set in Indigo is in it. A blank field is left out, so the
+    Shelly's own value is neither compared nor written: a relay that pulses a
+    door keeps the auto-off set on the device itself. So is a field holding
+    something unusable (switch_setting_problems names those)."""
     if not as_bool(props.get("manage_switch_settings"), False):
         return {}
     want = {}
-    try:
-        minutes = float(str(props.get("auto_off_minutes", "") or "0").strip() or 0)
-    except ValueError:
-        minutes = 0
-    if minutes > 0:
-        want["auto_off"] = True
-        want["auto_off_delay"] = round(minutes * 60, 1)
-    else:
+    kind, value = switch_setting("auto_off_minutes", props.get("auto_off_minutes"))
+    if kind == "set":
+        want["auto_off"]       = True
+        want["auto_off_delay"] = value
+    elif kind == "never":
         want["auto_off"] = False
     for key, prop in (("power_limit", "power_limit_w"), ("current_limit", "current_limit_a")):
-        raw = str(props.get(prop, "") or "").strip()
-        if raw:
-            try:
-                val = float(raw)
-            except ValueError:
-                continue
-            if val > 0:
-                want[key] = int(val) if key == "power_limit" else round(val, 1)
+        kind, value = switch_setting(prop, props.get(prop))
+        if kind == "set":
+            want[key] = value
     state = str(props.get("initial_state", "") or "").strip()
     if state in INITIAL_STATES:
         want["initial_state"] = state
@@ -1728,6 +1955,7 @@ class Plugin(indigo.PluginBase):
         self._fw_running       = {}   # {ip: (ts asked, version)} the firmware each Shelly runs
         self._fw_announced     = None # {box key: version} already announced; read on first use
         self._switch_cmd_at    = {}   # {(ip, switch id): time.monotonic() of the last Switch.Set}
+        self._switch_setting_warned = set()   # (dev_id, prop, value) of unusable switch settings named once
         self._obj_names        = {}   # {gateway ip: {obj_id: name}} BTHome object names
 
         # ── v4.0.0 live connection ──────────────────────────────────────────
@@ -2091,16 +2319,11 @@ class Plugin(indigo.PluginBase):
                 except ValueError:
                     errors["bthome_id"] = "BTHome Device ID must be an integer (e.g. 200, 201, 202)."
         if type_id == "shellyRelay" and as_bool(values_dict.get("manage_switch_settings"), False):
-            for field, label in (("auto_off_minutes", "minutes"), ("power_limit_w", "watts"),
-                                 ("current_limit_a", "amps")):
-                raw = str(values_dict.get(field, "") or "").strip()
-                if not raw:
-                    continue
-                try:
-                    if float(raw) < 0:
-                        raise ValueError
-                except ValueError:
-                    errors[field] = f"Enter a number of {label}, or leave it blank."
+            # Refused here: text, a negative, nan, inf, a value out of range and
+            # one so small it would reach the Shelly as nought.
+            for field, (_label, message) in SWITCH_SETTING_FIELDS.items():
+                if switch_setting(field, values_dict.get(field))[0] == "bad":
+                    errors[field] = message
         if type_id == "shellyRelay" and values_dict.get("power_alert_enabled", False):
             try:
                 float(values_dict.get("power_alert_watts", ""))
@@ -2159,7 +2382,7 @@ class Plugin(indigo.PluginBase):
                     log(f'failed to send on to "{dev.name}"', level="ERROR")
 
             elif action.deviceAction == indigo.kDeviceAction.TurnOff:
-                if dev.pluginProps.get("lock_off", False):
+                if as_bool(dev.pluginProps.get("lock_off"), False):
                     log(f'[{dev.name}] Turn Off blocked - device is locked', level="WARNING")
                     return
                 sent = self._set_output(dev, ip, False)
@@ -2171,7 +2394,7 @@ class Plugin(indigo.PluginBase):
 
             elif action.deviceAction == indigo.kDeviceAction.Toggle:
                 new_state = not dev.onState
-                if new_state is False and dev.pluginProps.get("lock_off", False):
+                if new_state is False and as_bool(dev.pluginProps.get("lock_off"), False):
                     log(f'[{dev.name}] Toggle to Off blocked - device is locked', level="WARNING")
                     return
                 sent = self._set_output(dev, ip, new_state)
@@ -2200,29 +2423,41 @@ class Plugin(indigo.PluginBase):
                 return
 
             channel_id = self._pref_int(dev.pluginProps, "channel_id", 0)
+            locked     = as_bool(dev.pluginProps.get("lock_off"), False)
+            once       = once_if_offline(dev)
             # v3.12: RGBW devices in rgb/rgbw profile don't answer Light.Set
             component = ("Light" if dev.deviceTypeId != "shellyRGBW"
                          else self._rgbw_set_component(dev, ip))
 
             if action.deviceAction == indigo.kDeviceAction.TurnOn:
-                if self._light_set(ip, channel_id, on=True, component=component):
+                if self._light_set(ip, channel_id, on=True, component=component, **once):
                     dev.updateStateOnServer("onOffState", True)
                     self._log_activity(f'sent "{dev.name}" on')
 
             elif action.deviceAction == indigo.kDeviceAction.TurnOff:
-                if self._light_set(ip, channel_id, on=False, component=component):
+                if locked:
+                    log(f'[{dev.name}] Turn Off blocked - device is locked', level="WARNING")
+                    return
+                if self._light_set(ip, channel_id, on=False, component=component, **once):
                     dev.updateStateOnServer("onOffState", False)
                     self._log_activity(f'sent "{dev.name}" off')
 
             elif action.deviceAction == indigo.kDeviceAction.Toggle:
                 new_state = not dev.onState
-                if self._light_set(ip, channel_id, on=new_state, component=component):
+                if new_state is False and locked:
+                    log(f'[{dev.name}] Toggle to Off blocked - device is locked', level="WARNING")
+                    return
+                if self._light_set(ip, channel_id, on=new_state, component=component, **once):
                     dev.updateStateOnServer("onOffState", new_state)
                     self._log_activity(f'sent "{dev.name}" toggle -> {"on" if new_state else "off"}')
 
             elif action.deviceAction == indigo.kDeviceAction.SetBrightness:
                 brightness = max(0, min(100, int(action.actionValue)))
-                if self._light_set(ip, channel_id, on=(brightness > 0), brightness=brightness, component=component):
+                if brightness == 0 and locked:
+                    log(f'[{dev.name}] Brightness 0 blocked - device is locked', level="WARNING")
+                    return
+                if self._light_set(ip, channel_id, on=(brightness > 0), brightness=brightness,
+                                   component=component, **once):
                     dev.updateStateOnServer("brightnessLevel", brightness)
                     dev.updateStateOnServer("onOffState", brightness > 0)
                     self._log_activity(f'sent "{dev.name}" brightness -> {brightness}%')
@@ -2230,7 +2465,8 @@ class Plugin(indigo.PluginBase):
             elif action.deviceAction == indigo.kDeviceAction.BrightenBy:
                 current    = dev.states.get("brightnessLevel", 0)
                 brightness = min(100, current + int(action.actionValue))
-                if self._light_set(ip, channel_id, on=True, brightness=brightness, component=component):
+                if self._light_set(ip, channel_id, on=True, brightness=brightness,
+                                   component=component, **once):
                     dev.updateStateOnServer("brightnessLevel", brightness)
                     dev.updateStateOnServer("onOffState", True)
                     self._log_activity(f'sent "{dev.name}" brighten -> {brightness}%')
@@ -2238,7 +2474,11 @@ class Plugin(indigo.PluginBase):
             elif action.deviceAction == indigo.kDeviceAction.DimBy:
                 current    = dev.states.get("brightnessLevel", 100)
                 brightness = max(0, current - int(action.actionValue))
-                if self._light_set(ip, channel_id, on=(brightness > 0), brightness=brightness, component=component):
+                if brightness == 0 and locked:
+                    log(f'[{dev.name}] Brightness 0 blocked - device is locked', level="WARNING")
+                    return
+                if self._light_set(ip, channel_id, on=(brightness > 0), brightness=brightness,
+                                   component=component, **once):
                     dev.updateStateOnServer("brightnessLevel", brightness)
                     dev.updateStateOnServer("onOffState", brightness > 0)
                     self._log_activity(f'sent "{dev.name}" dim -> {brightness}%')
@@ -2252,10 +2492,21 @@ class Plugin(indigo.PluginBase):
 
     def validateActionConfigUi(self, values_dict, type_id, device_id):
         errors = indigo.Dict()
-        if (type_id == "actionOnForSeconds"
-                and on_for_seconds_value(values_dict.get("seconds")) is None):
-            errors["seconds"] = ("Enter a number of seconds greater than zero, "
-                                 "for example 1 or 2.5.")
+        if type_id == "actionOnForSeconds":
+            problem = action_field_error(
+                self, values_dict.get("seconds"), on_for_seconds_value,
+                "Enter a number of seconds greater than zero, for example 1 or 2.5.")
+            if problem:
+                errors["seconds"] = problem
+        for field, label, low, high, default in ACTION_LEVEL_FIELDS.get(type_id, ()):
+            def in_range(raw, low=low, high=high):
+                value = action_level_value(raw)
+                return value if value is not None and low <= value <= high else None
+            problem = action_field_error(
+                self, values_dict.get(field, default), in_range,
+                f"Enter {label} as a whole number from {low} to {high}.")
+            if problem:
+                errors[field] = problem
         if errors:
             return (False, values_dict, errors)
         return (True, values_dict)
@@ -2268,12 +2519,12 @@ class Plugin(indigo.PluginBase):
                 return
             # The Shelly switches the relay off again when the time is up, and
             # that is a switch-off Lock Off exists to stop (as for Turn Off).
-            if dev.pluginProps.get("lock_off", False):
+            if as_bool(dev.pluginProps.get("lock_off"), False):
                 log(f'[{dev.name}] Turn On For N Seconds blocked - device is locked, '
                     f'and this action switches it off again', level="WARNING")
                 return
             raw     = action.props.get("seconds", 1)
-            seconds = on_for_seconds_value(raw)
+            seconds = on_for_seconds_value(action_field_text(self, raw))
             if seconds is None:
                 log(f'[{dev.name}] Turn On For N Seconds not sent: Seconds is '
                     f'{ascii(raw)[:40]}, and it must be a number greater than zero',
@@ -2286,7 +2537,8 @@ class Plugin(indigo.PluginBase):
             if not ip:
                 log(f'[{dev.name}] No IP for on_for_seconds', level="ERROR")
                 return
-            sent = self._switch_set(ip, chan, True, dev.name, toggle_after=seconds)
+            sent = self._switch_set(ip, chan, True, dev.name, toggle_after=seconds,
+                                    **once_if_offline(dev))
             if sent:
                 self._log_activity(f'[{dev.name}] on for {seconds}s')
                 dev.updateStateOnServer("onOffState", True)
@@ -2306,13 +2558,22 @@ class Plugin(indigo.PluginBase):
 
     def actionCoverGoToPosition(self, action):
         try:
-            pos = max(0, min(100, int(action.props.get("position", 50))))
             dev = indigo.devices[action.deviceId]
+            levels, why = action_levels(self, action, "actionCoverGoToPosition")
+            if levels is None:
+                log(f'[{dev.name}] Go To Position not sent: {why}', level="ERROR")
+                return
+            pos = levels["position"]
             ip  = self._command_ip(dev, f"Go to position {pos}%")
+            if ip is None:
+                return
             if not ip:
+                log(f'[{dev.name}] Go to position {pos}% not sent: no IP address '
+                    f'configured', level="ERROR")
                 return
             chan = self._pref_int(dev.pluginProps, "channel_id", 0)
-            resp = self._rcommand(f"http://{ip}/rpc/Cover.GoToPosition", params={"id": chan, "pos": pos})
+            resp = self._rcommand(f"http://{ip}/rpc/Cover.GoToPosition",
+                                  params={"id": chan, "pos": pos}, **once_if_offline(dev))
             resp.raise_for_status()
             dev.updateStateOnServer("targetPosition", pos)
             # Same motor, same reasoning as _cover_cmd above: a blind driven to
@@ -2326,15 +2587,23 @@ class Plugin(indigo.PluginBase):
     def actionCoverSetTilt(self, action):
         """Set venetian blind tilt angle (0=closed slats, 100=open slats)."""
         try:
-            tilt = max(0, min(100, int(action.props.get("tilt", 50))))
             dev  = indigo.devices[action.deviceId]
+            levels, why = action_levels(self, action, "actionCoverSetTilt")
+            if levels is None:
+                log(f'[{dev.name}] Set Tilt Angle not sent: {why}', level="ERROR")
+                return
+            tilt = levels["tilt"]
             ip   = self._command_ip(dev, f"Set tilt {tilt}%")
+            if ip is None:
+                return
             if not ip:
+                log(f'[{dev.name}] Set tilt {tilt}% not sent: no IP address '
+                    f'configured', level="ERROR")
                 return
             chan = self._pref_int(dev.pluginProps, "channel_id", 0)
             resp = self._rcommand(
                 f"http://{ip}/rpc/Cover.GoToPosition",
-                params={"id": chan, "slat_pos": tilt}
+                params={"id": chan, "slat_pos": tilt}, **once_if_offline(dev)
             )
             resp.raise_for_status()
             dev.updateStateOnServer("tiltTargetPosition", tilt)
@@ -2347,14 +2616,27 @@ class Plugin(indigo.PluginBase):
     def actionSetBrightness(self, action):
         try:
             dev        = indigo.devices[action.deviceId]
-            brightness = max(0, min(100, int(action.props.get("brightness", 100))))
+            levels, why = action_levels(self, action, "actionSetBrightness")
+            if levels is None:
+                log(f'[{dev.name}] Set Brightness not sent: {why}', level="ERROR")
+                return
+            brightness = levels["brightness"]
+            # Brightness 0 turns the light off, which Lock Off exists to stop.
+            if brightness == 0 and as_bool(dev.pluginProps.get("lock_off"), False):
+                log(f'[{dev.name}] Brightness 0 blocked - device is locked', level="WARNING")
+                return
             ip         = self._command_ip(dev, f"Set brightness {brightness}%")
             channel_id = self._pref_int(dev.pluginProps, "channel_id", 0)
+            if ip is None:
+                return
             if not ip:
+                log(f'[{dev.name}] Set brightness {brightness}% not sent: no IP address '
+                    f'configured', level="ERROR")
                 return
             component = ("Light" if dev.deviceTypeId != "shellyRGBW"
                          else self._rgbw_set_component(dev, ip))
-            if self._light_set(ip, channel_id, on=(brightness > 0), brightness=brightness, component=component):
+            if self._light_set(ip, channel_id, on=(brightness > 0), brightness=brightness,
+                               component=component, **once_if_offline(dev)):
                 dev.updateStateOnServer("brightnessLevel", brightness)
                 dev.updateStateOnServer("onOffState", brightness > 0)
                 self._log_activity(f'[{dev.name}] brightness set to {brightness}%')
@@ -2364,27 +2646,33 @@ class Plugin(indigo.PluginBase):
     def actionSetColor(self, action):
         try:
             dev = indigo.devices[action.deviceId]
-            ip  = self._command_ip(dev, "Set colour")
-            if not ip:
+            levels, why = action_levels(self, action, "actionSetColor")
+            if levels is None:
+                log(f'[{dev.name}] Set RGBW Color not sent: {why}', level="ERROR")
                 return
-            r  = max(0, min(255, int(action.props.get("red",        255))))
-            g  = max(0, min(255, int(action.props.get("green",      255))))
-            b  = max(0, min(255, int(action.props.get("blue",       255))))
-            w  = max(0, min(255, int(action.props.get("white",        0))))
-            br = max(0, min(100, int(action.props.get("brightness", 100))))
+            ip  = self._command_ip(dev, "Set colour")
+            if ip is None:
+                return
+            if not ip:
+                log(f'[{dev.name}] Set colour not sent: no IP address configured',
+                    level="ERROR")
+                return
+            r, g, b = levels["red"], levels["green"], levels["blue"]
+            w, br   = levels["white"], levels["brightness"]
             # v3.12: Gen2+ colour goes through the RGB/RGBW component — the
             # old Light.Set red=/green=/blue= params don't exist on Gen2+.
             prof = self._rgbw_component(dev, ip)
             chan = self._pref_int(dev.pluginProps, "channel_id", 0)
+            once = once_if_offline(dev)
             if prof == "rgbw":
                 params = {"id": chan, "on": "true",
                           "rgb": qjson([r, g, b]), "white": w,
                           "brightness": br}
-                resp = self._rcommand(f"http://{ip}/rpc/RGBW.Set", params=params)
+                resp = self._rcommand(f"http://{ip}/rpc/RGBW.Set", params=params, **once)
             elif prof == "rgb":
                 params = {"id": chan, "on": "true",
                           "rgb": qjson([r, g, b]), "brightness": br}
-                resp = self._rcommand(f"http://{ip}/rpc/RGB.Set", params=params)
+                resp = self._rcommand(f"http://{ip}/rpc/RGB.Set", params=params, **once)
             else:
                 log(f'[{dev.name}] Set Color skipped — device is in "light" '
                     f'profile (independent white channels, no colour component)',
@@ -4415,15 +4703,37 @@ class Plugin(indigo.PluginBase):
 
     def _apply_switch_settings(self, dev, quiet_if_same=True):
         """Make the device's own switch settings match what Indigo asks for.
-        Returns the changes sent ({} when there was nothing to do)."""
-        wanted = wanted_switch_config(dev.pluginProps)
-        if not wanted:
-            return {}
-        ip = self._target_ip(dev)
-        if not ip:
-            return {}
-        chan = self._pref_int(dev.pluginProps, "channel_id", 0)
+        Returns the changes sent ({} when there was nothing to do).
+
+        Nothing at all is read or written for a device that does not have
+        Manage Switch Settings ticked, and a field left blank is neither
+        compared nor written. If a field holds something unusable (it reached
+        the props some other way than the dialog, which refuses it), nothing
+        is written to the device and one warning names the field, once per
+        plugin run. It never raises: it runs by itself at device start and
+        every six hours."""
         try:
+            problems = switch_setting_problems(dev.pluginProps)
+            if problems:
+                warned = getattr(self, "_switch_setting_warned", None)
+                for prop, raw in problems:
+                    key = (dev.id, prop, str(raw))
+                    if warned is not None:
+                        if key in warned:
+                            continue
+                        warned.add(key)
+                    log(f"[{dev.name}] {SWITCH_SETTING_FIELDS[prop][0]} is "
+                        f"{ascii(raw)[:40]}, which is not a usable value. None of this "
+                        f"device's switch settings will be written to the Shelly until "
+                        f"it is put right in the device's settings.", level="WARNING")
+                return {}
+            wanted = wanted_switch_config(dev.pluginProps)
+            if not wanted:
+                return {}
+            ip = self._target_ip(dev)
+            if not ip:
+                return {}
+            chan = self._pref_int(dev.pluginProps, "channel_id", 0)
             cur = self._rget(f"http://{ip}/rpc/Switch.GetConfig", params={"id": chan})
             cur.raise_for_status()
             changes = switch_config_changes(cur.json() or {}, wanted)
@@ -4432,9 +4742,15 @@ class Plugin(indigo.PluginBase):
             resp = self._rget(f"http://{ip}/rpc/Switch.SetConfig",
                               params={"id": chan, "config": qjson(changes)})
             resp.raise_for_status()
-            if "code" in (resp.json() or {}):
-                raise RuntimeError((resp.json() or {}).get("message", "refused"))
+            reply = resp.json() or {}
+            if "code" in reply:
+                raise RuntimeError(reply.get("message", "refused"))
             log(f"[{dev.name}] set on the device: {describe_switch_config(changes)}")
+            if isinstance(reply, dict) and reply.get("restart_required") is True:
+                log(f"[{dev.name}] the Shelly says it must be restarted before this "
+                    f"setting takes effect. The plugin does not restart it: restart "
+                    f"it from the Shelly app or its web page when that suits.",
+                    level="WARNING")
             return changes
         except Exception as exc:
             log(f"[{dev.name}] could not set its switch settings on the device: {exc}",
@@ -6156,16 +6472,22 @@ class Plugin(indigo.PluginBase):
     # Seconds -- acts a second time if the first command did arrive and only
     # its reply was lost. After a read timeout, a reset or anything else not
     # recognised, the first error goes to the caller and nothing is re-sent.
+    #
+    # retry=False (a device that already reads offline, see once_if_offline)
+    # drops the second try as well. Every callback Indigo makes into the plugin
+    # shares one thread, so a plug that is off at the wall used to hold every
+    # other command for two timeouts and the wait between them. It now costs
+    # one timeout. The first try is always made, at the full timeout.
     COMMAND_RETRY_DELAY = 1.0
 
     # The least time worth giving the read-back after a lost reply.
     COMMAND_READBACK_MIN = 0.5
 
-    def _rcommand(self, url, params=None):
+    def _rcommand(self, url, params=None, retry=True):
         try:
             return self._rget(url, params=params)
         except Exception as exc:
-            if not request_never_sent(exc):
+            if not retry or not request_never_sent(exc):
                 raise
             self.logger.debug(f"command to {url} never reached the device "
                               f"({type(exc).__name__}); sending it once more")
@@ -6178,13 +6500,14 @@ class Plugin(indigo.PluginBase):
     def _set_output(self, dev, ip, on):
         """Dispatch on/off to the correct RPC component for this device type."""
         chan = self._pref_int(dev.pluginProps, "channel_id", 0)
+        once = once_if_offline(dev)
         if dev.deviceTypeId in LIGHT_TYPES:
             component = ("Light" if dev.deviceTypeId != "shellyRGBW"
                          else self._rgbw_set_component(dev, ip))
-            return self._light_set(ip, chan, on=on, component=component)
-        return self._switch_set(ip, chan, on, dev.name)
+            return self._light_set(ip, chan, on=on, component=component, **once)
+        return self._switch_set(ip, chan, on, dev.name, **once)
 
-    def _switch_set(self, ip, channel_id, on, dev_name="", toggle_after=None):
+    def _switch_set(self, ip, channel_id, on, dev_name="", toggle_after=None, retry=True):
         """Send Switch.Set (with toggle_after for On For Seconds).
 
         True when the Shelly took the command. False when it failed, reported
@@ -6204,9 +6527,14 @@ class Plugin(indigo.PluginBase):
         if toggle_after is not None:
             params["toggle_after"] = toggle_after
         try:
-            resp = self._rcommand(f"http://{ip}/rpc/Switch.Set", params=params)
+            # Called exactly as before for a device that reads online.
+            once = {} if retry else {"retry": False}
+            resp = self._rcommand(f"http://{ip}/rpc/Switch.Set", params=params, **once)
         except Exception as exc:
-            if not request_never_sent(exc):
+            # A reply is "lost" only when the request may have gone out. A
+            # malformed address or a fault in the plugin itself sent nothing:
+            # that is a plain failure, with nothing to read back.
+            if not request_never_sent(exc) and request_may_have_left(exc):
                 return self._switch_reply_lost(ip, channel_id, on, dev_name,
                                                toggle_after, exc, started)
             if isinstance(exc, requests.exceptions.ConnectionError):
@@ -6227,12 +6555,15 @@ class Plugin(indigo.PluginBase):
         """No reply came back to a Switch.Set, so the Shelly may or may not
         have obeyed. Never send it again: read the switch back once instead.
 
-        True when the Shelly shows the command arrived (the output reads the
-        commanded value and, for On For Seconds, a timer is running, since a
-        relay that was already on proves nothing). Otherwise REPLY_LOST, after
-        one warning. The read-back is given only what is left of the old worst
-        case of two timeouts and the retry delay, so Indigo's callback thread
-        is held no longer than before; with nothing left it is not made."""
+        True when the Shelly reads as it was asked to be: the output has the
+        commanded value and, for On For Seconds, a timer of the length that
+        was sent is running (a relay that was already on, or one running some
+        other timer, proves nothing about this command). Otherwise REPLY_LOST,
+        after one warning. The line for a plain on or off says what the read
+        shows and no more: the relay may have been that way already. The
+        read-back is given only what is left of the old worst case of two
+        timeouts and the retry delay, so Indigo's callback thread is held no
+        longer than before; with nothing left it is not made."""
         word = "on" if on else "off"
         if toggle_after is not None:
             word = f"on for {toggle_after} second{'' if toggle_after == 1 else 's'}"
@@ -6247,16 +6578,23 @@ class Plugin(indigo.PluginBase):
                 status = resp.json()
                 output = status.get("output")
                 if isinstance(output, bool):
-                    timed = status.get("timer_started_at") is not None
-                    if output == bool(on) and (toggle_after is None or timed):
-                        log(f'[{dev_name}] no reply came back to the {word} command, but '
-                            f'the Shelly shows it is {"on" if output else "off"}'
-                            f'{" with its timer running" if toggle_after is not None else ""}, '
-                            f'so the command arrived. Nothing was sent again.')
-                        return True
-                    seen = f'shows it is {"on" if output else "off"}'
-                    if output and toggle_after is not None:
-                        seen += " with no timer running"
+                    reads = "on" if output else "off"
+                    if toggle_after is None:
+                        if output == bool(on):
+                            log(f'[{dev_name}] no reply came back to the {word} command, '
+                                f'but the Shelly reads {reads}, which is what was asked '
+                                f'for. Nothing was sent again.')
+                            return True
+                        seen = f"shows it is {reads}"
+                    else:
+                        timer = timer_seen(status, toggle_after)
+                        if output and timer == "":
+                            log(f'[{dev_name}] no reply came back to the {word} command, '
+                                f'but the Shelly reads on with a timer of that length '
+                                f'running, which is what was asked for. Nothing was '
+                                f'sent again.')
+                            return True
+                        seen = f"shows it is {reads}" + (f" {timer}" if output else "")
         except Exception as read_exc:
             self.logger.debug(f"[{dev_name}] read-back after a lost reply failed: "
                               f"{type(read_exc).__name__}: {read_exc}")
@@ -6267,7 +6605,8 @@ class Plugin(indigo.PluginBase):
             level="WARNING")
         return REPLY_LOST
 
-    def _light_set(self, ip, channel_id, on, brightness=None, component="Light"):
+    def _light_set(self, ip, channel_id, on, brightness=None, component="Light",
+                   retry=True):
         """Set on/brightness via the device's RPC component. component is
         'Light' for dimmers, 'RGB'/'RGBW' for Gen2+ colour devices (v3.12 —
         those profiles don't answer Light.Set)."""
@@ -6275,7 +6614,8 @@ class Plugin(indigo.PluginBase):
             params = {"id": channel_id, "on": "true" if on else "false"}
             if brightness is not None:
                 params["brightness"] = brightness
-            resp = self._rcommand(f"http://{ip}/rpc/{component}.Set", params=params)
+            once = {} if retry else {"retry": False}
+            resp = self._rcommand(f"http://{ip}/rpc/{component}.Set", params=params, **once)
             resp.raise_for_status()
             return True
         except Exception as exc:
@@ -6286,12 +6626,17 @@ class Plugin(indigo.PluginBase):
         try:
             dev = indigo.devices[dev_id]
             ip  = self._command_ip(dev, rpc_method)
+            if ip is None:
+                return
             if not ip:
+                log(f'[{dev.name}] {rpc_method} not sent: no IP address configured',
+                    level="ERROR")
                 return
             # v3.12: honour the device's channel (multi-cover devices exist now
             # that per-channel creation covers every channel-addressable type).
             chan = self._pref_int(dev.pluginProps, "channel_id", 0)
-            resp = self._rcommand(f"http://{ip}/rpc/{rpc_method}", params={"id": chan})
+            resp = self._rcommand(f"http://{ip}/rpc/{rpc_method}", params={"id": chan},
+                                  **once_if_offline(dev))
             resp.raise_for_status()
             # Event log, NOT _log_activity: a motorised cover opening or
             # closing is the plugin moving something in the house, and this is

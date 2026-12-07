@@ -239,7 +239,70 @@ def test_the_dialog_accepts_a_number_above_zero(rig, seconds):
     assert rig.p.validateActionConfigUi(values, "actionOnForSeconds", 101) == (True, values)
 
 
-def test_the_dialog_leaves_every_other_action_alone(rig):
+def test_the_dialog_leaves_an_action_with_no_numbers_alone(rig):
+    """Every numeric action field is checked now (test_action_dialogs.py), so
+    this is an action that has none."""
     values = {"position": "abc", "seconds": ""}
-    assert rig.p.validateActionConfigUi(
-        values, "actionCoverGoToPosition", 101) == (True, values)
+    for type_id in ("actionCoverOpen", "actionSetFirmwareHold", "actionUpdateFirmware"):
+        assert rig.p.validateActionConfigUi(values, type_id, 101) == (True, values)
+
+
+# ── a lost reply: any timer is not proof, it must be this command's timer ────
+
+def _timed(duration, started=1795875100.0):
+    return Resp({"id": 0, "output": True, "source": "HTTP_in", "tag": "indigo",
+                 "timer_started_at": started, "timer_duration": duration})
+
+
+@pytest.mark.parametrize("seconds, duration", [("5", 5.0), ("5", 5), ("5", 5.04),
+                                               ("2.5", 2.5), ("2.5", 2.46),
+                                               ("1", "1.0")])
+def test_a_timer_of_the_length_that_was_sent_confirms_the_command(
+        rig, monkeypatch, seconds, duration):
+    wire = rig.wire({"Switch.Set": [read_timeout], "Switch.GetStatus": [_timed(duration)]})
+    dev = Dev()
+    _run(rig, monkeypatch, dev, seconds)
+    assert wire.sent() == ["Switch.Set", "Switch.GetStatus"]
+    assert dev.written == {"onOffState": True}
+    assert levels(rig, "WARNING") == [] and levels(rig, "ERROR") == []
+    told = levels(rig, "INFO")
+    assert len(told) == 1 and "nothing was sent again" in told[0].lower()
+    assert "arrived" not in told[0] and told[0].isascii()
+
+
+@pytest.mark.parametrize("seconds, duration", [
+    ("5", 1800.0),          # the device's own auto-off still counting down
+    ("5", 30),              # an earlier On For 30 Seconds
+    ("5", 5.2), ("5", 4.8), ("2.5", 2), ("1", 0),
+    ("5", None), ("5", "soon"), ("5", True), ("5", float("nan")), ("5", [5])],
+    ids=["auto-off", "earlier-pulse", "over", "under", "shorter", "zero", "missing",
+         "text", "bool", "nan", "list"])
+def test_some_other_timer_does_not_confirm_the_command(rig, monkeypatch, seconds, duration):
+    """The relay was already on with another timer running. If this command
+    was lost, the relay follows that timer, not the seconds asked for."""
+    wire = rig.wire({"Switch.Set": [read_timeout], "Switch.GetStatus": [_timed(duration)]})
+    dev = Dev(on=True)
+    _run(rig, monkeypatch, dev, seconds)
+    assert wire.sent() == ["Switch.Set", "Switch.GetStatus"]   # and nothing more
+    assert dev.written == {}                                   # not shown as done
+    warned = levels(rig, "WARNING")
+    assert len(warned) == 1, rig.log
+    assert "not sent again" in warned[0].lower() and "timer" in warned[0]
+    assert warned[0].isascii()
+    assert levels(rig, "ERROR") == [] and levels(rig, "INFO") == []
+
+
+def test_the_warning_names_the_timer_it_found(rig, monkeypatch):
+    rig.wire({"Switch.Set": [read_timeout], "Switch.GetStatus": [_timed(1800.0)]})
+    _run(rig, monkeypatch, Dev(on=True), "5")
+    assert "a timer of 1800 seconds running, not the 5 asked for" in levels(rig, "WARNING")[0]
+
+
+def test_a_matching_timer_on_a_relay_that_reads_off_confirms_nothing(rig, monkeypatch):
+    off = Resp({"id": 0, "output": False, "timer_started_at": 1795875100.0,
+                "timer_duration": 5.0})
+    wire = rig.wire({"Switch.Set": [read_timeout], "Switch.GetStatus": [off]})
+    dev = Dev()
+    _run(rig, monkeypatch, dev, "5")
+    assert wire.sent() == ["Switch.Set", "Switch.GetStatus"]
+    assert dev.written == {} and len(levels(rig, "WARNING")) == 1

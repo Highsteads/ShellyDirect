@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import errno
+import http.client
 import socket
 import struct
 import threading
@@ -353,12 +354,13 @@ def test_a_connection_lost_after_the_request_went_out_is_not_sent_again(rig, los
     assert dev.written == {"onOffState": True}       # the read-back confirmed it
 
 
-@pytest.mark.parametrize("odd", [lambda: RuntimeError("boom"),
-                                 lambda: requests.exceptions.ConnectionError("x"),
+# A fault in the plugin itself (RuntimeError) used to be in this list. It is
+# not a lost reply: nothing went out, so it is a plain failure with no
+# read-back (test_a_fault_that_sent_nothing_is_a_plain_failure, below).
+@pytest.mark.parametrize("odd", [lambda: requests.exceptions.ConnectionError("x"),
                                  lambda: requests.exceptions.Timeout("x"),
                                  ssl_error],
-                         ids=["RuntimeError", "bare-ConnectionError", "bare-Timeout",
-                              "SSLError"])
+                         ids=["bare-ConnectionError", "bare-Timeout", "SSLError"])
 def test_an_unrecognised_failure_is_not_sent_again(rig, odd):
     wire = rig.wire({"Switch.Set": [odd], "Switch.GetStatus": [OFF]})
     dev = Dev()
@@ -571,3 +573,373 @@ def test_rcommand_retry_error_does_not_carry_the_first_attempt(rig, plugin_mod):
         todo += [a for a in err.args if isinstance(a, BaseException)]
     assert not any(isinstance(e, urllib3.exceptions.NewConnectionError) for e in seen)
     assert plugin_mod.request_never_sent(caught.value) is False
+
+
+# ── a device that already reads offline: one try, not two ────────────────────
+#
+# Every callback Indigo makes into the plugin shares one thread. A plug that is
+# off at the wall used to hold it for timeout + 1 s + timeout (7 s at the
+# default 3 s). It now costs one timeout: the command is still sent, once.
+
+def _offline(**kw):
+    dev = Dev(**kw)
+    dev.states["deviceOnline"] = False
+    return dev
+
+
+@pytest.mark.parametrize("never", [connect_timeout, refused, no_route, host_down],
+                         ids=lambda f: f.__name__)
+def test_a_device_that_reads_offline_is_sent_the_command_once(rig, never):
+    wire = rig.wire({"Switch.Set": [never, OK]}, takes={"Switch.Set": 3})
+    dev = _offline()
+    start = rig.clock.now
+    _turn(rig, dev)
+    assert wire.sent() == ["Switch.Set"]              # sent, and not sent again
+    assert wire.calls[0]["timeout"] == 3              # at the full timeout
+    assert rig.clock.slept == []                      # no wait for a second try
+    assert rig.clock.now - start == 3                 # one timeout, where it was 7 s
+    assert dev.written == {}
+    errors = levels(rig, "ERROR")
+    assert len(errors) == 2 and IP in errors[0]
+    assert errors[1] == f'failed to send on to "{dev.name}"'
+    assert levels(rig, "WARNING") == []
+
+
+def test_a_device_that_reads_online_still_gets_the_second_try(rig):
+    wire = rig.wire({"Switch.Set": [connect_timeout, OK]}, takes={"Switch.Set": 3})
+    dev = Dev()
+    dev.states["deviceOnline"] = True
+    start = rig.clock.now
+    _turn(rig, dev)
+    assert wire.sent() == ["Switch.Set", "Switch.Set"]
+    assert rig.clock.now - start == 7                 # 3 s + 1 s + 3 s, as before
+    assert dev.written == {"onOffState": True}
+
+
+@pytest.mark.parametrize("state", [None, "", "unknown"], ids=repr)
+def test_an_online_state_that_cannot_be_read_is_not_offline(rig, state):
+    """Only a state that reads False drops the second try."""
+    wire = rig.wire({"Switch.Set": [refused, OK]})
+    dev = Dev()
+    dev.states["deviceOnline"] = state
+    _turn(rig, dev)
+    assert wire.sent() == ["Switch.Set", "Switch.Set"]
+
+
+@pytest.mark.parametrize("state, offline", [
+    (False, True), ("false", True), ("False", True), (0, True),
+    (True, False), ("true", False), (None, False), ("", False)])
+def test_reads_offline_only_for_a_state_that_reads_false(plugin_mod, state, offline):
+    dev = Dev()
+    dev.states["deviceOnline"] = state
+    assert plugin_mod.reads_offline(dev) is offline
+    assert plugin_mod.once_if_offline(dev) == ({"retry": False} if offline else {})
+
+
+def test_a_device_with_no_online_state_or_no_states_is_not_offline(plugin_mod):
+    assert plugin_mod.reads_offline(Dev()) is False              # no such state
+    assert plugin_mod.reads_offline(types.SimpleNamespace()) is False
+    assert plugin_mod.reads_offline(types.SimpleNamespace(states=None)) is False
+
+
+def test_a_plug_just_switched_on_at_the_wall_is_reached_on_the_one_try(rig):
+    """It still reads offline until its next poll, and must answer the command."""
+    wire = rig.wire({"Switch.Set": [OK]})
+    dev = _offline()
+    _turn(rig, dev)
+    assert wire.sent() == ["Switch.Set"]
+    assert wire.calls[0]["timeout"] == 3
+    assert dev.written == {"onOffState": True}
+    assert rig.log == []
+
+
+def test_offline_and_a_lost_reply_is_still_read_back_and_never_sent_again(rig):
+    wire = rig.wire({"Switch.Set": [read_timeout], "Switch.GetStatus": [OFF]},
+                    takes={"Switch.Set": 3, "Switch.GetStatus": 3})
+    dev = _offline()
+    start = rig.clock.now
+    _turn(rig, dev)
+    assert wire.sent() == ["Switch.Set", "Switch.GetStatus"]
+    assert rig.clock.now - start == 6                 # as for an online device
+    assert dev.written == {}
+    assert len(levels(rig, "WARNING")) == 1 and levels(rig, "ERROR") == []
+
+
+def test_turn_off_and_toggle_to_an_offline_device_are_sent_once(rig):
+    for action, on in ((5, True), (6, False)):
+        wire = rig.wire({"Switch.Set": [refused]})
+        _turn(rig, _offline(on=on), action=action)
+        assert wire.sent() == ["Switch.Set"]
+    assert rig.clock.slept == []
+
+
+def test_on_for_seconds_to_an_offline_device_is_sent_once(rig, monkeypatch):
+    wire = rig.wire({"Switch.Set": [connect_timeout, OK]})
+    dev = _offline()
+    monkeypatch.setattr(rig.mod.indigo, "devices", {dev.id: dev})
+    rig.mod.Plugin.actionOnForSeconds(
+        rig.p, types.SimpleNamespace(deviceId=dev.id, props={"seconds": "1"}))
+    assert wire.sent() == ["Switch.Set"]
+    assert wire.calls[0]["params"]["toggle_after"] == 1
+    assert rig.clock.slept == [] and dev.written == {}
+
+
+def test_a_light_that_reads_offline_is_sent_the_command_once(rig):
+    wire = rig.wire({"Light.Set": [refused]})
+    dev = _offline(type_id="shellyDimmer", name="Hall Dimmer")
+    rig.mod.Plugin.actionControlDimmer(
+        rig.p, types.SimpleNamespace(deviceAction=7, actionValue=40), dev)
+    assert wire.sent() == ["Light.Set"]
+    assert rig.clock.slept == [] and dev.written == {}
+    _turn(rig, dev)                                   # the standard Turn On as well
+    assert wire.sent() == ["Light.Set", "Light.Set"]  # one more, not two
+    assert rig.clock.slept == []
+
+
+def test_cover_commands_to_an_offline_cover_are_sent_once(rig, monkeypatch):
+    dev = _offline(type_id="shellyCover", name="Study Blind")
+    monkeypatch.setattr(rig.mod.indigo, "devices", {dev.id: dev})
+    wire = rig.wire({"Cover.Open": [refused], "Cover.GoToPosition": [refused]})
+    rig.mod.Plugin.actionCoverOpen(rig.p, types.SimpleNamespace(deviceId=dev.id))
+    rig.mod.Plugin.actionCoverGoToPosition(
+        rig.p, types.SimpleNamespace(deviceId=dev.id, props={"position": "40"}))
+    rig.mod.Plugin.actionCoverSetTilt(
+        rig.p, types.SimpleNamespace(deviceId=dev.id, props={"tilt": "20"}))
+    assert wire.sent() == ["Cover.Open", "Cover.GoToPosition", "Cover.GoToPosition"]
+    assert rig.clock.slept == [] and dev.written == {}
+
+
+def test_brightness_and_colour_actions_to_an_offline_light_are_sent_once(rig, monkeypatch):
+    dev = _offline(type_id="shellyRGBW", name="Shelf Strip")
+    monkeypatch.setattr(rig.mod.indigo, "devices", {dev.id: dev})
+    rig.p._rgbw_set_component = lambda d, ip: "RGBW"
+    rig.p._rgbw_component     = lambda d, ip: "rgbw"
+    wire = rig.wire({"RGBW.Set": [refused]})
+    rig.mod.Plugin.actionSetBrightness(
+        rig.p, types.SimpleNamespace(deviceId=dev.id, props={"brightness": "40"}))
+    rig.mod.Plugin.actionSetColor(
+        rig.p, types.SimpleNamespace(deviceId=dev.id, props={}))
+    assert wire.sent() == ["RGBW.Set", "RGBW.Set"]
+    assert rig.clock.slept == [] and dev.written == {}
+
+
+def test_rcommand_told_not_to_retry_hands_back_the_first_error(rig):
+    first = refused()
+    wire = rig.wire({"Switch.Set": [first, OK]})
+    with pytest.raises(requests.exceptions.ConnectionError) as caught:
+        rig.p._rcommand(f"http://{IP}/rpc/Switch.Set", params={"id": 0}, retry=False)
+    assert caught.value is first
+    assert wire.sent() == ["Switch.Set"] and rig.clock.slept == []
+
+
+# ── what the line after a lost reply may claim ───────────────────────────────
+
+@pytest.mark.parametrize("action, was_on, read", [(4, True, ON), (4, False, ON),
+                                                  (5, False, OFF), (5, True, OFF)],
+                         ids=["on-already-on", "on-was-off", "off-already-off",
+                              "off-was-on"])
+def test_the_line_says_what_the_read_shows_and_no_more(rig, action, was_on, read):
+    """The relay may have been that way already, so "the command arrived" is
+    more than one read can show. The outcome is what was asked for."""
+    wire = rig.wire({"Switch.Set": [read_timeout], "Switch.GetStatus": [read]})
+    dev = Dev(on=was_on)
+    _turn(rig, dev, action=action)
+    word = "on" if action == 4 else "off"
+    assert wire.sent() == ["Switch.Set", "Switch.GetStatus"]
+    assert dev.written == {"onOffState": action == 4}         # still counts as done
+    told = levels(rig, "INFO")
+    assert len(told) == 1 and levels(rig, "WARNING") == [] and levels(rig, "ERROR") == []
+    assert "arrived" not in told[0]
+    assert f"the Shelly reads {word}" in told[0]
+    assert "nothing was sent again" in told[0].lower()
+    assert told[0].isascii()
+
+
+# ── a failure that sent nothing is not a lost reply ──────────────────────────
+
+@pytest.mark.parametrize("fault", [
+    lambda: RuntimeError("boom"),
+    lambda: TypeError("bad argument"),
+    lambda: requests.exceptions.InvalidURL("Invalid URL 'http://[bad/rpc'"),
+    lambda: requests.exceptions.MissingSchema("No scheme supplied"),
+    lambda: requests.exceptions.InvalidSchema("No connection adapters were found"),
+    lambda: requests.exceptions.URLRequired("A valid URL is required")],
+    ids=["RuntimeError", "TypeError", "InvalidURL", "MissingSchema", "InvalidSchema",
+         "URLRequired"])
+def test_a_fault_that_sent_nothing_is_a_plain_failure(rig, fault):
+    wire = rig.wire({"Switch.Set": [fault], "Switch.GetStatus": [ON]})
+    dev = Dev()
+    _turn(rig, dev)
+    assert wire.sent() == ["Switch.Set"]              # once, and no read-back
+    assert rig.clock.slept == []
+    assert dev.written == {}
+    assert levels(rig, "WARNING") == [] and levels(rig, "INFO") == []
+    errors = levels(rig, "ERROR")
+    assert len(errors) == 2
+    assert errors[0].startswith(f"[{dev.name}] Command failed:")
+    assert errors[1] == f'failed to send on to "{dev.name}"'
+    assert not any("no reply came back" in m for _l, m in rig.log)
+
+
+@pytest.mark.parametrize("lost", [
+    read_timeout, reset_after_send, closed_without_reply, ssl_error,
+    lambda: requests.exceptions.ChunkedEncodingError("cut short"),
+    lambda: requests.exceptions.InvalidHeader("bad Retry-After in the reply"),
+    lambda: OSError(errno.ECONNRESET, "Connection reset by peer"),
+    lambda: urllib3.exceptions.ProtocolError("Connection aborted."),
+    lambda: http.client.BadStatusLine("garbage")],
+    ids=["read_timeout", "reset", "closed", "ssl", "chunked", "InvalidHeader",
+         "bare-OSError", "bare-urllib3", "bare-http.client"])
+def test_a_network_failure_still_gets_the_read_back(rig, lost):
+    wire = rig.wire({"Switch.Set": [lost], "Switch.GetStatus": [OFF]})
+    dev = Dev()
+    _turn(rig, dev)
+    assert wire.sent() == ["Switch.Set", "Switch.GetStatus"]
+    assert len(levels(rig, "WARNING")) == 1 and levels(rig, "ERROR") == []
+
+
+@pytest.mark.parametrize("build, expected", [
+    (lambda: RuntimeError("boom"), False),
+    (lambda: ValueError("x"), False),
+    (lambda: requests.exceptions.InvalidURL("x"), False),
+    (lambda: requests.exceptions.InvalidProxyURL("x"), False),
+    (lambda: requests.exceptions.InvalidHeader("x"), True),
+    (lambda: requests.exceptions.ConnectionError("x"), True),
+    (lambda: OSError("x"), True),
+    (read_timeout, True), (refused, True)])
+def test_request_may_have_left(plugin_mod, build, expected):
+    assert plugin_mod.request_may_have_left(build()) is expected
+
+
+# ── each sign by itself (closes the gaps a mutation sweep of this file found) ─
+
+AFTER_CONNECT = [
+    lambda: requests.exceptions.ReadTimeout("read timed out"),
+    lambda: urllib3.exceptions.ReadTimeoutError(None, "/rpc/Switch.Set", "read timed out"),
+    lambda: urllib3.exceptions.ProtocolError("Connection aborted."),
+    lambda: http.client.BadStatusLine("garbage"),
+    lambda: ConnectionResetError("reset"),            # no errno: the type is the sign
+    lambda: ConnectionAbortedError("aborted"),
+    lambda: BrokenPipeError("broken pipe")]
+
+
+@pytest.mark.parametrize("build", AFTER_CONNECT,
+                         ids=["ReadTimeout", "ReadTimeoutError", "ProtocolError",
+                              "HTTPException", "ConnectionResetError",
+                              "ConnectionAbortedError", "BrokenPipeError"])
+def test_each_sign_that_a_connection_was_made_outranks_a_refusal_by_itself(
+        plugin_mod, build):
+    """A refusal in plain sight, and one thing that is only ever raised once a
+    connection exists: the request may have gone out."""
+    outer = requests.exceptions.ConnectionError(
+        ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"))
+    outer.__context__ = build()
+    assert plugin_mod.request_never_sent(outer) is False
+
+
+def _never_connected_signs():
+    signs = [
+        ("ConnectTimeout", lambda: requests.exceptions.ConnectTimeout("timed out")),
+        ("ConnectTimeoutError", lambda: urllib3.exceptions.ConnectTimeoutError(
+            None, "Connection timed out. (connect timeout=3)")),
+        # No socket error under it, and one whose errno is not on the list:
+        # the type alone says no connection was made.
+        ("NewConnectionError", lambda: urllib3.exceptions.NewConnectionError(
+            None, "Failed to establish a new connection")),
+        ("NewConnectionError-EADDRNOTAVAIL", lambda: _address_not_available()),
+        ("gaierror", lambda: socket.gaierror(socket.EAI_NONAME, "not known")),
+        ("ConnectionRefusedError", lambda: ConnectionRefusedError("refused"))]
+    return signs
+
+
+def _address_not_available():
+    inner = OSError(errno.EADDRNOTAVAIL, "Can't assign requested address")
+    err = urllib3.exceptions.NewConnectionError(
+        None, f"Failed to establish a new connection: {inner}")
+    err.__cause__ = inner
+    return err
+
+
+@pytest.mark.parametrize("build", [b for _n, b in _never_connected_signs()],
+                         ids=[n for n, _b in _never_connected_signs()])
+def test_each_sign_that_no_connection_was_made_is_enough_by_itself(plugin_mod, build):
+    sign = build()
+    assert plugin_mod.request_never_sent(sign) is True
+    assert plugin_mod.request_never_sent(
+        requests.exceptions.ConnectionError(sign)) is True
+
+
+def test_every_type_that_means_no_connection_is_named_for_itself(plugin_mod):
+    """urllib3 (1.26 to 2.5) makes NewConnectionError a kind of
+    ConnectTimeoutError, and NameResolutionError a kind of NewConnectionError,
+    so today one entry would catch all three and no exception can tell the
+    entries apart. Each is still named for itself, so a urllib3 that parts
+    them cannot quietly turn "never connected" into "may have been sent"."""
+    named = plugin_mod._NEVER_CONNECTED_TYPES
+    wanted = [requests.exceptions.ConnectTimeout, urllib3.exceptions.ConnectTimeoutError,
+              urllib3.exceptions.NewConnectionError, socket.gaierror,
+              ConnectionRefusedError]
+    newer = getattr(urllib3.exceptions, "NameResolutionError", None)
+    if newer is not None:
+        wanted.append(newer)
+    assert [t.__name__ for t in wanted if t not in named] == []
+    assert len(named) == len(wanted)
+
+
+class _Unreadable(Exception):
+    """An exception that cannot be examined: reading it raises."""
+
+    def __init__(self, raises):
+        super().__init__("unreadable")
+        self._raises = raises
+
+    @property
+    def reason(self):
+        raise self._raises
+
+
+@pytest.mark.parametrize("raises", [RuntimeError("no"), KeyError("no"), ValueError("no"),
+                                    TypeError("no"), OSError("no"), LookupError("no")],
+                         ids=lambda e: type(e).__name__)
+def test_an_exception_that_cannot_be_examined_is_not_never_sent(plugin_mod, raises):
+    """When in doubt the answer is "may have been delivered", whatever went
+    wrong while looking."""
+    assert plugin_mod.request_never_sent(_Unreadable(raises)) is False
+    outer = requests.exceptions.ConnectionError(
+        ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"))
+    outer.__context__ = _Unreadable(raises)
+    assert plugin_mod.request_never_sent(outer) is False
+
+
+def test_a_command_whose_failure_cannot_be_examined_is_not_sent_again(rig):
+    wire = rig.wire({"Switch.Set": [lambda: _Unreadable(RuntimeError("no")), OK]})
+    dev = Dev()
+    _turn(rig, dev)
+    assert wire.sent() == ["Switch.Set"]
+    assert dev.written == {} and rig.clock.slept == []
+
+
+# ── the least time worth giving the read-back ────────────────────────────────
+
+def test_no_read_back_with_less_than_half_a_second_left(rig):
+    """2.7 s to be refused, the 1 s wait and a 3 s read timeout leave 0.3 s of
+    the old worst case: too little to be worth a read, so none is made."""
+    wire = rig.wire({"Switch.Set": [refused, read_timeout], "Switch.GetStatus": [ON]},
+                    takes={"Switch.Set": [2.7, 3]})
+    dev = Dev()
+    start = rig.clock.now
+    _turn(rig, dev)
+    assert wire.sent() == ["Switch.Set", "Switch.Set"]
+    assert rig.clock.now - start < 7
+    assert dev.written == {}
+    assert len(levels(rig, "WARNING")) == 1 and levels(rig, "ERROR") == []
+
+
+def test_a_read_back_is_made_with_exactly_half_a_second_left(rig):
+    wire = rig.wire({"Switch.Set": [refused, read_timeout], "Switch.GetStatus": [ON]},
+                    takes={"Switch.Set": [2.5, 3]})
+    dev = Dev()
+    _turn(rig, dev)
+    assert wire.sent() == ["Switch.Set", "Switch.Set", "Switch.GetStatus"]
+    assert wire.calls[2]["timeout"] == rig.mod.Plugin.COMMAND_READBACK_MIN == 0.5
+    assert dev.written == {"onOffState": True}

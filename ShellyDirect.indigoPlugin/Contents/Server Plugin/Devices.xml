@@ -59,10 +59,10 @@
 			</Field>
 			<Field id="sep4" type="separator"/>
 			<Field id="lock_off" type="checkbox" defaultValue="false">
-				<Label>Lock Off (power monitor only):</Label>
+				<Label>Lock Off (Indigo commands only):</Label>
 			</Field>
 			<Field id="hlpLock" type="label" fontSize="mini" alignWithControl="true">
-				<Label>Prevent this device being turned off. Turn On commands still work.</Label>
+				<Label>Indigo will not switch this device off. Turn Off, Toggle to off, All Off, Turn On For N Seconds and brightness 0 are not sent. Turn On still works. The lock cannot stop the plug's own button, the Shelly app or a schedule set on the Shelly.</Label>
 			</Field>
 			<Field id="sep5" type="separator"/>
 			<Field id="power_alert_enabled" type="checkbox" defaultValue="false">
@@ -125,7 +125,7 @@
 				<Label>Manage Switch Settings from Indigo:</Label>
 			</Field>
 			<Field id="hlpManage" type="label" fontSize="mini" alignWithControl="true">
-				<Label>The Shelly holds these settings itself, so they keep working when Indigo, the plugin or the network is down. Only what you set here is changed; the plugin checks them every six hours and puts them back if something else changed them.</Label>
+				<Label>The Shelly holds these settings itself, so they keep working when Indigo, the plugin or the network is down. Only what you set here is changed. The plugin checks them every six hours and puts them back if something else changed them. Unticking this box leaves the settings as they are on the Shelly. It does not undo them.</Label>
 			</Field>
 			<Field id="auto_off_minutes" type="textfield" defaultValue=""
 			       visibleBindingId="manage_switch_settings" visibleBindingValue="true">
@@ -133,7 +133,7 @@
 			</Field>
 			<Field id="hlpAutoOff" type="label" fontSize="mini" alignWithControl="true"
 			       visibleBindingId="manage_switch_settings" visibleBindingValue="true">
-				<Label>The switch turns itself off this long after being turned on, however it was turned on. Blank or 0 for never.</Label>
+				<Label>The switch turns itself off this long after being turned on, however it was turned on. Part of a minute is allowed, such as 0.5. 0 means never, and removes a timer already set on the Shelly. Blank leaves the Shelly's own timer alone.</Label>
 			</Field>
 			<Field id="power_limit_w" type="textfield" defaultValue=""
 			       visibleBindingId="manage_switch_settings" visibleBindingValue="true">
@@ -145,7 +145,7 @@
 			</Field>
 			<Field id="hlpLimits" type="label" fontSize="mini" alignWithControl="true"
 			       visibleBindingId="manage_switch_settings" visibleBindingValue="true">
-				<Label>Blank leaves the device's own limit alone. A Plus Plug UK allows up to 3000 W and 13 A.</Label>
+				<Label>Blank or 0 leaves the device's own limit alone. Watts are a number from 1 to 10000 and amps a number from 0.1 to 100. A Plus Plug UK allows up to 3000 W and 13 A.</Label>
 			</Field>
 			<Field id="initial_state" type="menu" defaultValue=""
 			       visibleBindingId="manage_switch_settings" visibleBindingValue="true">

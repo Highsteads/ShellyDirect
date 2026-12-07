@@ -165,14 +165,14 @@ def test_renamed_gen2_record_yields_nothing_and_that_is_fine(plugin_mod):
     # Every Gen2+ device advertises twice — once under the user's name with no
     # MAC anywhere, once under its default name. The second one carries it.
     props = {b"gen": b"2", b"app": b"PlusPlugUK", b"ver": b"1.7.5"}
-    assert plugin_mod.mac_from_mdns("Sonos Woofer Plug._shelly._tcp.local.",
+    assert plugin_mod.mac_from_mdns("Lounge Speaker Plug._shelly._tcp.local.",
                                     props) == ""
 
 
 def test_camera_txt_mac_is_not_mistaken_for_a_shelly(plugin_mod):
     # Cameras on _http._tcp publish a TXT 'mac' of their own.
-    assert plugin_mod.mac_from_mdns("DriveCamera._http._tcp.local.",
-                                    {b"mac": b"B44C3BCDBE73"}) == ""
+    assert plugin_mod.mac_from_mdns("Front Camera._http._tcp.local.",
+                                    {b"mac": b"AABBCC000021"}) == ""
 
 
 # ── mDNS bookkeeping ─────────────────────────────────────────────────────────
@@ -211,7 +211,7 @@ def test_verification_is_throttled(plugin_mod):
 def test_mismatched_mac_refuses_the_poll(plugin_mod, logged):
     # The 21-Jul incident: another plug now answers on this address.
     p   = make_plugin(plugin_mod, macs_at={"192.168.1.218": "AABBCC000011"})
-    dev = FakeDev(name="Washing Machine Monitor",
+    dev = FakeDev(name="Kettle Plug",
                   mac="AABBCC000002", ip="192.168.1.218")
     assert p._target_ip(dev) is None          # nothing may be written
     assert dev.state_writes == []
@@ -325,13 +325,13 @@ def _patch_devices(plugin_mod, monkeypatch, devs):
 
 def test_address_clash_detected(plugin_mod, monkeypatch):
     p     = make_plugin(plugin_mod)
-    other = FakeDev(dev_id=2, name="Garage Outside Mains Plug",
+    other = FakeDev(dev_id=2, name="Lamp Plug",
                     mac="AABBCC000011", ip="192.168.1.218")
     _patch_devices(plugin_mod, monkeypatch, [other])
     clash = p._address_clash("192.168.1.218",
                              {"channel_id": "0", "mac_address": "AABBCC000002"},
                              "shellyRelay", 1)
-    assert clash == "Garage Outside Mains Plug"
+    assert clash == "Lamp Plug"
 
 
 def test_same_device_different_channel_is_not_a_clash(plugin_mod, monkeypatch):

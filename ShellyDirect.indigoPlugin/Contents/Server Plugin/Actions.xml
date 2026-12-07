@@ -10,7 +10,7 @@
 				<Label>Seconds:</Label>
 			</Field>
 			<Field id="hlp" type="label" fontSize="mini" alignWithControl="true">
-				<Label>Relay turns on then switches off after this many seconds (handled on-device). Use 1s for garage door triggers.</Label>
+				<Label>The relay turns on, and the Shelly itself switches it off again after this many seconds. A decimal such as 0.5 or 2.5 is accepted. Use 1 for a garage door trigger. The action is refused on a device with Lock Off ticked, because it switches the device off again.</Label>
 			</Field>
 		</ConfigUI>
 	</Action>

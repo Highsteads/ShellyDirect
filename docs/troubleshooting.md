@@ -34,7 +34,7 @@ The plugin reached the Shelly and sent the command, but no answer came back in t
 
 The plugin never sends such a command a second time. If the first one did arrive, a relay that switches itself back, such as one that pulses a garage door or a gate, would act twice. It reads the relay once instead and says what it found:
 
-- "the Shelly shows it is on, so the command arrived" (or off) means all is well and nothing more is needed.
+- "the Shelly reads on, which is what was asked for" (or off) means the relay is as you wanted it and nothing more is needed.
 - A warning that the command "was not sent again" means the plugin could not tell. Look at the device, or at whatever it controls, and send the command again yourself if it did not act. The device's state in Indigo is put right at the next check.
 
 If you see this often for one Shelly, look at its Wi-Fi signal, and try a longer **HTTP Request Timeout** in the plugin's settings.

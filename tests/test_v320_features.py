@@ -205,12 +205,12 @@ def _presence_host(plugin_mod, monkeypatch):
 
 def test_several_devices_dropping_together_make_one_line(plugin_mod, monkeypatch):
     host, logged = _presence_host(plugin_mod, monkeypatch)
-    host._offline_batch = [(1000, n, "no route") for n in ("Sonos Left", "Sonos Right", "Twigs", "HomePod")]
+    host._offline_batch = [(1000, n, "no route") for n in ("Speaker Left", "Speaker Right", "Lamp", "Radio")]
     plugin_mod.Plugin._flush_presence(host, 1000 + 181)
     warnings = [m for lv, m in logged.lines if lv == "WARNING"]
     assert len(warnings) == 1
     assert warnings[0].startswith("Four Shelly devices stopped answering")
-    assert "Sonos Left, Sonos Right, Twigs and HomePod" in warnings[0]
+    assert "Speaker Left, Speaker Right, Lamp and Radio" in warnings[0]
     _plain_english(warnings[0])
     assert host.fired == ["manyDevicesOffline"]
 
@@ -357,8 +357,8 @@ def test_the_ring_is_saved_then_coloured(plugin_mod):
 
 def test_a_held_device_is_never_updated(plugin_mod):
     host = types.SimpleNamespace(_target_ip=lambda d: (_ for _ in ()).throw(AssertionError))
-    dev = FakeDev(1, "Indigo Mac Mini Plug", props={"hold_firmware": True})
-    assert plugin_mod.Plugin._update_firmware(host, dev) == "Indigo Mac Mini Plug is held, so it was left alone"
+    dev = FakeDev(1, "Computer Plug", props={"hold_firmware": True})
+    assert plugin_mod.Plugin._update_firmware(host, dev) == "Computer Plug is held, so it was left alone"
 
 
 def test_firmware_is_offered_once_per_physical_shelly(plugin_mod, monkeypatch):
@@ -561,7 +561,7 @@ def test_no_query_argument_is_built_with_plain_json_dumps():
 def test_the_hold_firmware_action_sets_and_clears_the_tick(plugin_mod, monkeypatch):
     logged = _Log()
     monkeypatch.setattr(plugin_mod, "log", logged)
-    dev = FakeDev(1, "Indigo Mac Mini Plug")
+    dev = FakeDev(1, "Computer Plug")
     monkeypatch.setattr(plugin_mod.indigo.devices, "__getitem__", lambda self, i: dev, raising=False)
     monkeypatch.setattr(type(plugin_mod.indigo.devices), "__getitem__", lambda self, i: dev)
     host = types.SimpleNamespace(_props_lock=threading.RLock())
@@ -569,4 +569,4 @@ def test_the_hold_firmware_action_sets_and_clears_the_tick(plugin_mod, monkeypat
     assert dev.pluginProps["hold_firmware"] is True
     plugin_mod.Plugin.actionSetFirmwareHold(host, types.SimpleNamespace(deviceId=1, props={"hold": False}))
     assert dev.pluginProps["hold_firmware"] is False
-    assert logged.lines[0][1] == "[Indigo Mac Mini Plug] firmware is held: Update Firmware will leave it alone"
+    assert logged.lines[0][1] == "[Computer Plug] firmware is held: Update Firmware will leave it alone"
