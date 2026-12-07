@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import types
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -159,7 +160,7 @@ def test_the_i4_poll_writes_input_1_to_onoffstate(plugin_mod, monkeypatch):
     monkeypatch.setattr(plugin_mod, "log", _Log())
     answers = {0: True, 1: False, 2: True, 3: False}
     host = types.SimpleNamespace(
-        last_polled={}, _target_ip=lambda d: "192.168.1.9",
+        last_polled={}, _target_ip=lambda d, **_k: "192.168.1.9",
         _rget=lambda url, params=None, timeout=None: FakeResp({"state": answers[int(url[-1])]}),
         _mirror_states=lambda *a, **k: None, _mark_online=lambda d: None,
         _poll_failed=lambda d, r="": (_ for _ in ()).throw(AssertionError(r)))
@@ -271,9 +272,13 @@ def _accept_host(plugin_mod, monkeypatch, answering, advertised=None):
         _identity_bad={}, _identity_bad_ip={}, _identity_warned=set(), _mac_verified={}, last_polled={},
         _props_lock=threading.RLock(),
         _read_device_mac=lambda ip: answering,
-        _mdns_lookup=lambda mac: (advertised or {}).get(mac),
+        _mdns_map={mac: (ip, time.time(), time.time()) for mac, ip in (advertised or {}).items()},
+        _mdns_lock=threading.RLock(), _mdns_refresh=lambda: None,
+        energy_data={}, _energy_lock=threading.RLock(), _save_energy_data=lambda: None,
+        _log_activity=lambda msg: None,
         _configure_webhooks=lambda d: None)
-    host._identity_cleared = plugin_mod.Plugin._identity_cleared.__get__(host)
+    for name in ("_identity_cleared", "_old_shelly_still_seen", "_restart_energy_count"):
+        setattr(host, name, getattr(plugin_mod.Plugin, name).__get__(host))
     return host, logged
 
 

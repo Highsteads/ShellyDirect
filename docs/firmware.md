@@ -22,9 +22,9 @@ An update counts as waiting only when the list holds a **stable** version that i
 
   If the plugin cannot read which version the Shelly is running, it leaves both states as they were, because it cannot tell whether the version on offer is newer.
 - **Plugins → Shelly Direct → Check Firmware Versions** asks every Shelly to look for an update now, and writes the answer for each to the Event Log. A Shelly that does not answer, or refuses, is listed as a failed check and not as up to date.
-- **Daily Firmware Update Notifications**, in the plugin's settings, reads each Shelly's list by itself when the plugin starts and once a day after that. When a newer stable version is waiting, the Event Log has one short message, such as "New Shelly firmware for one device. Firmware 2.3.0 is ready for Desk Lamp Plug, which is on 2.2.0. To install it, use Plugins, Shelly Direct, Update Firmware on All Devices. This notice is not repeated." If you have the Pushover plugin installed and enabled, the same message goes to your phone.
+- **Daily Firmware Update Notifications**, in the plugin's settings, reads each Shelly's list by itself when the plugin starts and once a day after that. When a newer stable version is waiting, the Event Log has one short message, such as "New Shelly firmware for one device. Firmware 2.3.0 is ready for Desk Lamp Plug, which is on 2.2.0. To install it, use Plugins, Shelly Direct, Update Firmware on All Devices. This notice is not repeated." If you have the Pushover plugin installed and enabled, the same message goes to your phone. If it cannot be sent, because Pushover is not running yet or the send fails, the plugin tries again at the next daily check.
 
-  You are told about each Shelly and version once. The plugin remembers what it has told you through a restart, and says nothing again until a newer version still is waiting or another Shelly has one. A Shelly with **Hold Firmware** ticked is never in the message. When there is nothing new to say, nothing is logged or sent.
+  You are told about each Shelly and version once. A version the Shelly is running is only ever taken from the Shelly the device is: if another Shelly has taken its address, the plugin treats the version as unknown and says nothing about it. The plugin remembers what it has told you through a restart, and says nothing again until a newer version still is waiting or another Shelly has one. A Shelly with **Hold Firmware** ticked is never in the message. When there is nothing new to say, nothing is logged or sent.
 
 ## Installing updates
 
@@ -33,10 +33,10 @@ An update counts as waiting only when the list holds a **stable** version that i
 
 Nothing the plugin does by itself ever installs an update. For each Shelly, when you start one, the plugin:
 
-1. asks the Shelly to look for an update. If the Shelly cannot be asked, or the version it is running cannot be read, nothing is installed and the Event Log says why.
+1. asks the Shelly to look for an update. If the Shelly cannot be asked, or the version it is running cannot be read, nothing is installed and the Event Log says why. When the Shelly refuses, the Event Log gives the Shelly's own reason, such as "Not committed".
 2. notes whether each relay output is on or off. If that cannot be read, nothing is installed, because the plugin could not put anything back afterwards.
 3. installs the latest stable firmware, if a newer one is waiting.
-4. waits for the Shelly to restart and come back on the new version, for up to five minutes. If it does not, the Event Log says which version it is on.
+4. waits for the Shelly to restart and come back on the new version, for up to five minutes. If it does not, the Event Log says so. It names the version the Shelly came back on when that can be read, and says only that it did not come back on the new one when it cannot.
 5. checks each relay output against what it noted, and writes a warning to the Event Log saying what the restart changed and whether it was switched back.
 
 A Shelly with several outputs is only updated once. When the menu item has finished, the Event Log has one line listing what happened to each Shelly — updated, already up to date, held, not updated and why, or not reachable.

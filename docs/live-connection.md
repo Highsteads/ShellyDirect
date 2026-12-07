@@ -22,7 +22,7 @@ It is on to start with. There is nothing to set up.
 - **Every minute** the plugin asks each Shelly for its full state down the connection, which keeps a quiet Shelly showing as online.
 - **If nothing is heard for two and a half minutes**, the connection is treated as down, and the Shelly is checked at its normal pace again.
 - **If the connection drops**, the plugin reconnects by itself, waiting five seconds at first and longer each time, up to two minutes. Checking and webhooks carry on meanwhile.
-- **Every message carries the Shelly's MAC address**, and nothing is recorded from a Shelly that is not the one the plugin expects at that address. If that happens, the Event Log says so once.
+- **Every message carries the Shelly's MAC address**, and nothing is recorded from a Shelly that is not the one the plugin expects at that address. Its messages do not count towards the connection being up, so the device shows as not connected and is checked at its normal pace. The device's next check reads the MAC address at that address itself, and if it really is a different Shelly the Event Log says so once.
 - **Webhooks stay in place.** While the connection is up, a webhook for a switch or a button is ignored, so nothing happens twice. When it is down, webhooks take over.
 
 ## Which Shellys use it

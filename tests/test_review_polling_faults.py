@@ -151,7 +151,7 @@ def test_a_refused_command_ip_sends_nothing(plugin_mod, quiet_log):
 def _detail_host(plugin_mod, rget):
     host = types.SimpleNamespace(
         logger=_Logger(), last_detail={},
-        _target_ip=lambda d: d.pluginProps["ip_address"],
+        _target_ip=lambda d, **_k: d.pluginProps["ip_address"],
         _rget=rget,
         _capture_unhandled_fields=lambda d, f, extra_handled=None: None)
     host._DETAIL_WIFI = plugin_mod.Plugin._DETAIL_WIFI
@@ -192,7 +192,7 @@ def _em_host(plugin_mod, responses):
 
     host = types.SimpleNamespace(
         logger=_Logger(), last_polled={},
-        _target_ip=lambda d: d.pluginProps["ip_address"],
+        _target_ip=lambda d, **_k: d.pluginProps["ip_address"],
         _rget=_rget,
         _calc_energy=lambda dev_id, wh: (1.0, 2.0),
         _mirror_states=lambda *a, **k: None,

@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.5.6 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.5.7 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -55,6 +55,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.5.7** — A plug that comes back after an outage is checked before its first reading is used, so a different Shelly at its address can never write to your device. Correcting a device's address clears an old "wrong device" refusal at once. **Accept Replaced Shellys** trusts only a recent sighting of the old Shelly and restarts the energy figures from the new one. **Discover Devices** moves every output of a multi-output Shelly together. A firmware notice that could not be sent is tried again the next day.
 
 **v4.5.6** — A command to a Shelly that already shows as offline is tried once, so Indigo waits about three seconds, not seven. **Turn Off After** left blank now leaves the Shelly's own timer alone, which matters for a relay that pulses a garage door or gate, and the device dialog refuses values it cannot use. **Lock Off** is honoured on dimmers and On For Seconds too. The position, tilt, brightness and colour action dialogs check what you type and accept a variable.
 

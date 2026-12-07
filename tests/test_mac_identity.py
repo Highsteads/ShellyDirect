@@ -273,12 +273,16 @@ def test_unreadable_mac_does_not_block_the_poll(plugin_mod, logged):
     assert logged == []
 
 
-def test_failing_device_skips_the_extra_request(plugin_mod):
+def test_failing_device_is_checked_before_its_first_answer_is_used(plugin_mod):
+    # Three or more polls deep: the MAC read takes the place of the skipped
+    # check, so the first answer after an outage is checked before it is
+    # written. An absent plug still costs one request a tick (see
+    # test_identity_gate.py for the poll itself).
     p   = make_plugin(plugin_mod, macs_at={"192.168.1.218": "AABBCC000002"})
     dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218")
     p.fail_count[dev.id] = 7
     assert p._target_ip(dev) == "192.168.1.218"
-    assert p._reads == []          # no second timeout per tick for an absent plug
+    assert p._reads == ["192.168.1.218"]
 
 
 def test_returning_device_is_reverified(plugin_mod):

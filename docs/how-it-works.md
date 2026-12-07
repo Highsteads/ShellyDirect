@@ -37,11 +37,15 @@ Your router hands out network addresses, and now and then it hands a Shelly a di
 So the plugin knows each Shelly by its **MAC address** — a number every network device is made with and never changes, a bit like a serial number.
 
 - **Once an hour** (the **Identity Re-check Interval** setting), the plugin asks the Shelly at each address for its MAC address before it accepts its readings.
-- **If a different Shelly answers**, nothing from it is recorded, the Event Log says once which Shelly it found and where, and the plugin looks for the right one.
+- **A Shelly that has missed three checks in a row** is asked for its MAC address first when it answers again, before anything it reports is recorded, in case a different Shelly has taken its address meanwhile. While it is still not answering, that question is the one request the plugin makes of it each time, so a plug switched off at the wall costs no more than before.
+- **If a different Shelly answers**, nothing from it is recorded, the Event Log says once which Shelly it found and where, and the plugin looks for the right one. Only a MAC address the plugin has actually read counts: a Shelly that does not answer, or answers without a readable MAC address, is never taken for the wrong one.
+- **If you correct a device's address yourself**, the plugin checks the Shelly at the new address straight away and carries on there. A different Shelly found at the old address does not hold it back.
+- **If the live connection hears a different Shelly**, it stops counting as connected for that device, and the device's next check asks the Shelly for its MAC address there and then.
+- **A device with no MAC address stored yet** learns it from the Shelly at its address, unless another of your devices already has that MAC address. Then the Event Log says so once, and the device carries on at its stored address.
 - **Shellys announce themselves on the network** (this is known as mDNS or Bonjour), and the plugin listens. When the right Shelly turns up at a new address, the plugin checks it there, updates the device's address itself and says so in one line.
 - **A Shelly that stops answering** is looked for the same way, quietly, no more than once every ten minutes, in case it has moved.
 - **The device dialog refuses an address** that another of your Shelly devices already uses on the same output, because two devices on one Shelly would mix up each other's readings.
-- **Discovery never makes a second device** for a Shelly it already knows. If one has moved, discovery updates its address instead.
+- **Discovery never makes a second device** for a Shelly it already knows. If one has moved, discovery updates its address instead, for every device on that Shelly (each channel of a two-channel Shelly, say).
 
 **Plugins → Shelly Direct → Show mDNS Discovered Shellys** lists every Shelly announcing itself, its MAC address and current address, and the Indigo device it matches, and points out any device whose stored address is out of date.
 

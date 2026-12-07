@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6)
-# Date:        07-12-2026 20:50
-# Version:     4.5.6
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7)
+# Date:        07-12-2026 21:05
+# Version:     4.5.7
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -210,6 +210,16 @@ MDNS_REFRESH_INTERVAL     = 300    # seconds between forced re-browses
 MAC_VERIFY_MINUTES        = 60     # default gap between identity re-checks
 IDENTITY_RELOCATE_THROTTLE = 600   # seconds between relocation attempts (offline device)
 IDENTITY_CONFIRM_THROTTLE = 60     # seconds between confirm requests at a new address
+# An mDNS entry is refreshed only when the browser starts or is restarted (at
+# most every MDNS_REFRESH_INTERVAL, and only after a lookup misses), not on
+# every re-announcement, so a healthy Shelly's entry can be hours old. Accept
+# Replaced Shellys trusts an entry younger than this as proof that the old
+# Shelly is still on the network; an older one is checked by reading the MAC
+# at its address first.
+MDNS_TRUST_SECS           = 1800
+# How long after the identity check on a returning device's first poll that
+# check still counts, so _mark_online does not ask for the MAC again.
+IDENTITY_RETURN_FRESH     = 120
 
 
 def normalise_mac(value):
@@ -451,7 +461,7 @@ def short_name_list(names, limit=4):
 # does not mean an update is waiting. Only a stable version strictly newer
 # than the one the device runs counts, and the two are compared as numbers.
 # ---------------------------------------------------------------------------
-_PLAIN_VERSION = re.compile(r"\d{1,9}(?:\.\d{1,9}){0,7}")
+_PLAIN_VERSION = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,7}")
 
 
 def firmware_version_key(text):
@@ -504,6 +514,22 @@ def rpc_refusal(body):
     return ""
 
 
+def raise_with_reason(resp):
+    """resp.raise_for_status(), but a Shelly that refuses with an error status
+    usually says why in the body ({"code": ..., "message": "Not committed"}):
+    raise with its own words when there are any, so the log sentence names
+    the reason rather than "500 Server Error ... for url ..."."""
+    status = getattr(resp, "status_code", 200)
+    if isinstance(status, int) and status >= 400:
+        try:
+            reason = rpc_refusal(resp.json())
+        except Exception:
+            reason = ""
+        if reason:
+            raise RuntimeError(reason)
+    resp.raise_for_status()
+
+
 def firmware_box_key(props):
     """A stable name for one physical Shelly: its MAC, or its address when
     no MAC is stored yet."""
@@ -554,14 +580,29 @@ def firmware_notice(waiting, limit=FIRMWARE_NOTICE_MAX):
                        else "on older versions")
             listed  = join_names(names) if cut is None else short_name_list(names, cut)
             lines.append(f"Firmware {offered} is ready for {listed}, which {verb} {on}.")
-        return " ".join(lines) + ending
+        return lines
 
-    body = _body(None)
+    lines = _body(None)
     for cut in (12, 8, 6, 4, 3, 2, 1):
-        if len(body) <= limit:
+        if len(" ".join(lines) + ending) <= limit:
             break
-        body = _body(cut)
-    return title, body[:limit]
+        lines = _body(cut)
+    body = " ".join(lines) + ending
+    if len(body) <= limit:
+        return title, body
+    # Still too long (many versions on offer at once): keep whole sentences,
+    # say how many versions are left out, and keep the ending.
+    for keep in range(len(lines) - 1, 0, -1):
+        rest = len(lines) - keep
+        more = (f" There {'is' if rest == 1 else 'are'} "
+                f"{count_words(rest, 'more version')} as well.")
+        body = " ".join(lines[:keep]) + more + ending
+        if len(body) <= limit:
+            return title, body
+    # One sentence alone is longer than the limit: end at its last whole name.
+    first = lines[0][:max(0, limit - len(ending) - 1)]
+    first = first[:first.rfind(",")] if "," in first else first
+    return title, (first.rstrip(" ,") + "." + ending)[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -1290,11 +1331,16 @@ class ShellyLink:
                     msg = json.loads(raw)
                 except ValueError:
                     continue
+                # Only a frame the plugin accepted (from the Shelly its devices
+                # are) makes the link live. A different Shelly at the address
+                # must not hold liveConnection True or slow the poll that finds
+                # the real one by MAC.
+                if self.plugin._on_link_message(self.ip, msg) is False:
+                    continue
                 self.last_msg = time.time()
                 if not self.connected:
                     self.connected = True
                     self.plugin._link_up(self.ip)
-                self.plugin._on_link_message(self.ip, msg)
 
 
 # ---------------------------------------------------------------------------
@@ -1924,6 +1970,10 @@ class Plugin(indigo.PluginBase):
         self._webhook_bad      = set() # dev_ids whose webhook trouble was announced
         self._webhook_setup_fails = {}  # {dev_id: consecutive transport failures configuring hooks}
         self._confirm_attempt  = {}   # {dev_id: ts} throttles confirm-at-new-address
+        self._return_checked   = {}   # {dev_id: ts} identity checked on its first poll back
+        self._learn_refused    = set()# (dev_id, MAC) not learned because another device holds it
+        self._link_wrong       = {}   # {dev_id: MAC} the live link heard a different Shelly
+        self._discover_busy    = threading.Lock()   # one Discover Shelly Devices run at a time
 
         # ── Webhook ownership (v3.19.0) ──────────────────────────────────────
         # One configure at a time per device. A props save restarts the device
@@ -2803,11 +2853,30 @@ class Plugin(indigo.PluginBase):
     # ---------------------------------------------------------------------------
 
     def menuDiscoverDevices(self, values_dict=None, type_id=""):
-        for subnet in self.subnets:
-            log(f"Discovery started - scanning {subnet}.1 to {subnet}.254 ...")
-            threading.Thread(
-                target=self._discover_thread, args=(subnet,), daemon=True
-            ).start()
+        busy = getattr(self, "_discover_busy", None)
+        if busy is None:
+            busy = self._discover_busy = threading.Lock()
+        if not busy.acquire(blocking=False):
+            log("Discovery is already running; wait for it to finish.")
+            return True
+        subnets = list(self.subnets)
+
+        def _run():
+            try:
+                threads = []
+                for subnet in subnets:
+                    if _is_stopping(self):
+                        break
+                    log(f"Discovery started - scanning {subnet}.1 to {subnet}.254 ...")
+                    t = threading.Thread(target=self._discover_thread, args=(subnet,),
+                                         daemon=True)
+                    t.start()
+                    threads.append(t)
+                for t in threads:
+                    t.join()
+            finally:
+                busy.release()
+        threading.Thread(target=_run, daemon=True).start()
         return True
 
     def menuCheckFirmware(self, values_dict=None, type_id=""):
@@ -2870,7 +2939,7 @@ class Plugin(indigo.PluginBase):
                 unconfirmed.append(dev.name)
                 continue
             old = normalise_mac(dev.pluginProps.get("mac_address", ""))
-            if old and self._mdns_lookup(old):
+            if old and self._old_shelly_still_seen(old, ip):
                 moved.append(dev.name)
                 continue
             with self._props_lock:
@@ -2878,6 +2947,7 @@ class Plugin(indigo.PluginBase):
                 props["mac_address"] = found
                 dev.replacePluginPropsOnServer(props)
             self._identity_cleared(dev)
+            self._restart_energy_count(dev)
             self._mac_verified[dev.id] = time.time()
             self.last_polled[dev.id]   = 0
             threading.Thread(target=self._configure_webhooks,
@@ -2896,6 +2966,48 @@ class Plugin(indigo.PluginBase):
                 level="WARNING")
         if not (accepted or moved or unconfirmed):
             log("No device is waiting for a replaced Shelly to be accepted.")
+        return True
+
+    def _old_shelly_still_seen(self, old_mac, ip):
+        """True when the replaced Shelly is known to be on the network at
+        another address, so the device has moved rather than been replaced.
+
+        An mDNS entry at the device's own address proves nothing (the new
+        Shelly has just answered there). A recent entry is trusted. An entry
+        older than MDNS_TRUST_SECS is believed only when the old MAC answers
+        at that address now: the map is never aged, and a stale entry used
+        to refuse a genuine swap until the plugin was restarted. Entries are
+        never deleted here, so a healthy plug that is off at the wall keeps
+        its place in the map."""
+        with self._mdns_lock:
+            entry = self._mdns_map.get(normalise_mac(old_mac))
+        if not entry:
+            self._mdns_refresh()
+            return False
+        addr, _first, last = entry
+        if not addr or addr == ip:
+            return False
+        if (time.time() - last) < MDNS_TRUST_SECS:
+            return True
+        return normalise_mac(self._read_device_mac(addr)) == normalise_mac(old_mac)
+
+    def _restart_energy_count(self, dev):
+        """A replacement Shelly's energy counter starts from its own total, not
+        the old one's. Drop this device's day and month baselines (and any
+        pending or undo record) so the next reading becomes the new baseline:
+        today's and this month's figures then count from the swap, instead of
+        jumping by the difference between the two counters or going through
+        the two-strike counter-reset warnings. History rows are kept."""
+        key = str(dev.id)
+        with self._energy_lock:
+            entry = self.energy_data.get(key)
+            if not isinstance(entry, dict):
+                return False
+            for field in ("day_baseline_wh", "month_baseline_wh",
+                          "pending_reset_wh", "reset_undo"):
+                entry.pop(field, None)
+        self._save_energy_data()
+        self._log_activity(f'"{dev.name}": energy counted afresh from the replacement Shelly')
         return True
 
     def menuDeviceHealthSummary(self, values_dict=None, type_id=""):
@@ -4168,10 +4280,12 @@ class Plugin(indigo.PluginBase):
                 resp = self._rget(f"http://{ip}/rpc/Shelly.GetStatus", timeout=3)
                 resp.raise_for_status()
                 sysblk  = (resp.json() or {}).get("sys") or {}
-                offered = self._firmware_offered(ip, sysblk)
+                mac     = dev.pluginProps.get("mac_address", "")
+                offered = self._firmware_offered(ip, sysblk, mac)
                 if offered:
                     waiting.append((firmware_box_key(dev.pluginProps), dev.name,
-                                    self._running_version(ip, sysblk.get("uptime")), offered))
+                                    self._running_version(ip, sysblk.get("uptime"), mac),
+                                    offered))
             except Exception as exc:
                 self.logger.debug(f"[{dev.name}] firmware check skipped: {exc}")
 
@@ -4185,19 +4299,27 @@ class Plugin(indigo.PluginBase):
         title, body = firmware_notice([(name, running, offered)
                                        for _key, name, running, offered in fresh])
         log(f"{title}. {body}")
-        self._remember_announced({key: offered for key, _n, _r, offered in fresh})
 
-        # Send via Pushover if plugin is available
+        # Send via Pushover if that plugin is enabled. The versions are
+        # recorded as said only once the send did not raise, or when Pushover
+        # is not installed or not enabled (the Event Log line above is then
+        # the notice). A send that fails, or a Pushover that is enabled but
+        # not running yet (a server start), is tried at the next daily check.
         try:
             po = indigo.server.getPlugin("io.thechad.indigoplugin.pushover")
             if po and po.isEnabled():
+                if not po.isRunning():
+                    raise RuntimeError("the Pushover plugin is not running")
                 po.executeAction("send", props={
                     "msgTitle":    title,
                     "msgBody":     body,
                     "msgPriority": "0",
                 })
-        except Exception:
-            pass   # Pushover not available - log-only is fine
+        except Exception as exc:
+            self.logger.debug(f"Firmware notice not pushed, it will be tried again "
+                              f"at the next daily check: {exc}")
+            return
+        self._remember_announced({key: offered for key, _n, _r, offered in fresh})
 
     # ---------------------------------------------------------------------------
     # Polling dispatch
@@ -4335,12 +4457,19 @@ class Plugin(indigo.PluginBase):
         it (live-checked on a Shelly 1, 21-07-2026), but does answer /shelly with
         a mac, so a Gen1 box sitting on a Gen2 device's address is still named
         rather than passed off as unreachable.
+
+        None when nothing answered the first request at all (the box is not
+        there: one timeout, never a second request), "" when something answered
+        but gave no MAC. Both are falsy, so a caller that only asks "did I get
+        a MAC?" needs no change.
         """
         if not ip:
             return ""
+        answered = False
         for path in ("/rpc/Shelly.GetDeviceInfo", "/shelly"):
             try:
                 resp = self._rget(f"http://{ip}{path}")
+                answered = True
                 if resp.status_code != 200:
                     continue
                 mac = str(resp.json().get("mac", "") or "").strip()
@@ -4348,7 +4477,7 @@ class Plugin(indigo.PluginBase):
                     return mac
             except Exception as exc:
                 self.logger.debug(f"{path} {ip}: {exc}")
-                return ""
+                return "" if answered else None
         return ""
 
     def _store_ip(self, dev, ip):
@@ -4364,9 +4493,17 @@ class Plugin(indigo.PluginBase):
         The address is kept with the MAC so the command gate can tell a live
         refusal from a stale one: once the device's address has changed,
         nothing is known to be wrong at the new one.
+
+        An unreadable MAC is not a different one: nothing is known, so nothing
+        is flagged. (It used to be stored as "", which every gate read as not
+        flagged while the accept menu read it as flagged.)
         """
+        found_mac = normalise_mac(found_mac)
+        if not found_mac:
+            return False
         self._identity_bad[dev_id]    = found_mac
         self._identity_bad_ip[dev_id] = ip
+        return True
 
     def _identity_cleared(self, dev):
         self._identity_bad.pop(dev.id, None)
@@ -4407,13 +4544,14 @@ class Plugin(indigo.PluginBase):
         """
         found_mac  = normalise_mac(found)
         stored_mac = normalise_mac(dev.pluginProps.get("mac_address", ""))
-        self._flag_identity_bad(dev.id, ip, found_mac)
+        if not self._flag_identity_bad(dev.id, ip, found_mac):
+            return                          # unreadable: unknown, not wrong
         key = (dev.id, ip, found_mac)
         if key in self._identity_warned:
             return
         self._identity_warned.add(key)
         log(f"[{dev.name}] wrong device at {ip} - expected MAC {stored_mac}, found "
-            f"{found_mac or '(unreadable)'}. Nothing will be recorded for this device, "
+            f"{found_mac}. Nothing will be recorded for this device, "
             f"and no command sent to it, until it is found again by MAC. Check whether its address has changed. "
             f"If the Shelly was replaced with a new one, use Plugins -> Shelly Direct "
             f"-> Accept Replaced Shellys.",
@@ -4476,6 +4614,10 @@ class Plugin(indigo.PluginBase):
         mac = normalise_mac(self._read_device_mac(ip))
         if not mac:
             return ""
+        holder = self._mac_held_elsewhere(dev, mac)
+        if holder:
+            self._say_learn_refused(dev, mac, ip, holder)
+            return ""
         with self._props_lock:
             new_props = dict(dev.pluginProps)
             new_props["mac_address"] = mac
@@ -4483,19 +4625,67 @@ class Plugin(indigo.PluginBase):
         log(f"[{dev.name}] MAC {mac} recorded - this device is now identified by MAC")
         return mac
 
-    def _target_ip(self, dev):
+    def _mac_held_elsewhere(self, dev, mac):
+        """The name of another enabled device that already has this MAC
+        stored, or "". A channel of the same Shelly (same address, different
+        channel) shares the MAC by right and does not count."""
+        mac  = normalise_mac(mac)
+        ip   = dev.pluginProps.get("ip_address", "").strip()
+        chan = str(dev.pluginProps.get("channel_id", "0") or "0").strip()
+        if not mac:
+            return ""
+        for other in indigo.devices.iter("self"):
+            if other.id == dev.id or not getattr(other, "enabled", True):
+                continue
+            if other.deviceTypeId in GATEWAY_CHILD_TYPES:
+                continue
+            if normalise_mac(other.pluginProps.get("mac_address", "")) != mac:
+                continue
+            o_ip   = other.pluginProps.get("ip_address", "").strip()
+            o_chan = str(other.pluginProps.get("channel_id", "0") or "0").strip()
+            if o_ip == ip and o_chan != chan:
+                continue
+            return other.name
+        return ""
+
+    def _say_learn_refused(self, dev, mac, ip, holder):
+        """One warning per device and MAC: the device keeps polling its stored
+        address as before, it just does not take on another device's MAC."""
+        warned = getattr(self, "_learn_refused", None)
+        if warned is None:
+            warned = self._learn_refused = set()
+        if (dev.id, mac) in warned:
+            return
+        warned.add((dev.id, mac))
+        log(f"[{dev.name}] the Shelly at {ip} is {mac}, which is already the MAC of "
+            f"{holder}, so it was not recorded for this device. Check this device's "
+            f"address. It is still polled at {ip} meanwhile.", level="WARNING")
+
+    def _target_ip(self, dev, poll=False):
         """The address to poll, or None to write nothing at all this tick.
 
         Identity is the MAC. Before any state or energy figure is written the
         plugin checks that the box answering on that address really is this
         device. A device with no stored MAC (older config) keeps working on its
         stored address and learns its MAC on the next successful check.
+
+        `poll` is True from the fast poll of each device type. When a device
+        that has failed three or more polls does not answer the identity read
+        (below), that read IS this tick's poll: it is recorded as a failed poll
+        and None is returned, so the absent device still costs one timeout.
         """
         ip         = dev.pluginProps.get("ip_address", "").strip()
         stored_mac = normalise_mac(dev.pluginProps.get("mac_address", ""))
 
         if self._identity_bad.get(dev.id):
-            return self._resolve_by_mac(dev) or None
+            if ip and self._identity_bad_ip.get(dev.id, ip) != ip:
+                # Raised for an address the device no longer has (the user has
+                # corrected it): nothing is known to be wrong at the new one.
+                # Check the new address on this tick, through the normal path.
+                self._identity_cleared(dev)
+                self._mac_verified.pop(dev.id, None)
+            else:
+                return self._resolve_by_mac(dev) or None
         if not ip:
             # No address at all: the MAC may still find it.
             return self._resolve_by_mac(dev) or None
@@ -4505,18 +4695,31 @@ class Plugin(indigo.PluginBase):
             if self.fail_count.get(dev.id, 0) < 3:
                 self._learn_mac(dev, ip)
             return ip
-        # An already-failing device is not worth a second timeout per tick; the
-        # poll itself will fail and _mark_online forces a re-check when it returns.
-        if self.fail_count.get(dev.id, 0) >= 3:
-            return ip
         now = time.time()
-        if (now - self._mac_verified.get(dev.id, 0)) < self.mac_verify_secs:
+        returning = self.fail_count.get(dev.id, 0) >= 3
+        if not returning and (now - self._mac_verified.get(dev.id, 0)) < self.mac_verify_secs:
             return ip
+        # A device three or more polls deep is read for its MAC in place of
+        # the poll's own first request, so the first answer after an outage
+        # is checked before anything from it is written (a different Shelly
+        # may have taken the address meanwhile). No answer is the failed poll.
         found = self._read_device_mac(ip)
-        if not found:
-            return ip          # unreachable - let the normal poll fail and back off
-        if normalise_mac(found) == stored_mac:
+        if found is None and returning:
+            if poll:
+                self._poll_failed(dev, f"no answer ({ip})")
+            return None
+        found_mac = normalise_mac(found)
+        if not found_mac:
+            # Unreachable, or an answer with no readable MAC: unknown, never
+            # wrong. Let the normal poll go ahead (and fail, if it is absent).
+            return ip
+        if found_mac == stored_mac:
             self._mac_verified[dev.id] = now
+            if returning:
+                checked = getattr(self, "_return_checked", None)
+                if checked is None:
+                    checked = self._return_checked = {}
+                checked[dev.id] = now
             self._identity_cleared(dev)
             return ip
         self._identity_mismatch(dev, ip, found)
@@ -4807,7 +5010,7 @@ class Plugin(indigo.PluginBase):
         if cache is not None:
             cache.pop(ip, None)
 
-    def _running_version(self, ip, uptime=None):
+    def _running_version(self, ip, uptime=None, mac=""):
         """The firmware version the Shelly at this address runs (the `ver` of
         Shelly.GetDeviceInfo), or None when it could not be read.
 
@@ -4815,30 +5018,43 @@ class Plugin(indigo.PluginBase):
         restarts. It is read again when `uptime` (seconds since the Shelly
         started, from sys.uptime) shows a restart since it was last read,
         after FIRMWARE_VERSION_AGE, after an update from here, and when the
-        device comes back online. A failed read is never remembered."""
+        device comes back online. A failed read is never remembered.
+
+        `mac` is the device's stored MAC. The MAC from the same answer is kept
+        beside the version, and a version read from a different Shelly (one
+        that has taken this address) is never used: it reads as unknown, so
+        it can never make an update look available."""
         cache = getattr(self, "_fw_running", None)
         if cache is None:
             cache = self._fw_running = {}
+        want = normalise_mac(mac)
         now = time.time()
         hit = cache.get(ip)
-        if hit and 0 <= (now - hit[0]) < self.FIRMWARE_VERSION_AGE:
+        if (hit and 0 <= (now - hit[0]) < self.FIRMWARE_VERSION_AGE
+                and (not want or (len(hit) > 2 and hit[2] == want))):
             known_uptime = isinstance(uptime, (int, float)) and not isinstance(uptime, bool)
             if not known_uptime or (now - uptime) < hit[0]:
                 return hit[1]
         try:
             resp = self._rget(f"http://{ip}/rpc/Shelly.GetDeviceInfo", timeout=3)
             resp.raise_for_status()
-            ver = (resp.json() or {}).get("ver")
+            info = resp.json() or {}
+            ver  = info.get("ver")
+            seen = normalise_mac(info.get("mac", ""))
         except Exception as exc:
             self.logger.debug(f"running firmware of {ip}: {exc}")
-            ver = None
+            ver, seen = None, ""
         if not isinstance(ver, str) or not ver.strip():
             cache.pop(ip, None)
             return None
-        cache[ip] = (now, ver.strip())
+        if want and seen and seen != want:
+            cache.pop(ip, None)
+            self.logger.debug(f"running firmware of {ip}: answered by {seen}, not {want}")
+            return None
+        cache[ip] = (now, ver.strip(), seen or want)
         return ver.strip()
 
-    def _firmware_offered(self, ip, sysblk):
+    def _firmware_offered(self, ip, sysblk, mac=""):
         """firmware_offer() for the Shelly at this address, from the `sys`
         block of its Shelly.GetStatus. The running version is asked for only
         when a stable version is listed at all, which is the only time the
@@ -4846,7 +5062,8 @@ class Plugin(indigo.PluginBase):
         updates = sysblk.get("available_updates") if isinstance(sysblk, dict) else None
         offered = firmware_offer(updates, None)
         if offered is None and isinstance(updates, dict):
-            offered = firmware_offer(updates, self._running_version(ip, sysblk.get("uptime")))
+            offered = firmware_offer(updates, self._running_version(ip, sysblk.get("uptime"),
+                                                                    mac))
         return offered
 
     @staticmethod
@@ -4878,7 +5095,7 @@ class Plugin(indigo.PluginBase):
         ever called from something a person started. Raises when the check
         failed or was refused, so a failure is never read as up to date."""
         resp = self._rget(f"http://{ip}/rpc/Shelly.CheckForUpdate")
-        resp.raise_for_status()
+        raise_with_reason(resp)
         info = resp.json()
         if not isinstance(info, dict):
             raise RuntimeError("its answer could not be read")
@@ -5016,7 +5233,7 @@ class Plugin(indigo.PluginBase):
             if not target:
                 return f"{dev.name} is already up to date"
             self._forget_running_version(ip)
-            running = self._running_version(ip)
+            running = self._running_version(ip, mac=dev.pluginProps.get("mac_address", ""))
             if running is None:
                 return (f"{dev.name} was not updated, because the version it runs "
                         f"could not be read")
@@ -5041,7 +5258,10 @@ class Plugin(indigo.PluginBase):
                 # may be running: wait and judge by the version read back.
                 self.logger.debug(f"[{dev.name}] no reply to Shelly.Update: {exc}")
             else:
-                resp.raise_for_status()
+                try:
+                    raise_with_reason(resp)
+                except Exception as exc:
+                    return f"{dev.name} could not be updated ({exc})"
                 try:
                     refused = rpc_refusal(resp.json())
                 except ValueError:
@@ -5422,6 +5642,8 @@ class Plugin(indigo.PluginBase):
         self.logger.debug(f"live link to {ip} dropped; polling at the normal pace")
 
     def _link_live_for(self, dev, now=None):
+        if dev.id in (getattr(self, "_link_wrong", None) or {}):
+            return False      # the link hears a different Shelly than this device
         link = self._links.get(dev.pluginProps.get("ip_address", "").strip())
         return bool(link and link.live(now))
 
@@ -5489,27 +5711,59 @@ class Plugin(indigo.PluginBase):
         return sorted(up), sorted(down)
 
     def _link_identity_ok(self, ip, msg, devs):
-        """The device on the other end must be the one we think is there."""
+        """True when the frame comes from the Shelly at least one of these
+        devices is (or from one that cannot be checked: no MAC in the frame,
+        or none stored).
+
+        A device whose stored MAC is a DIFFERENT one is not flagged here and
+        nothing is said in the Event Log. It is marked so the link reads not
+        live for it (liveConnection False, normal poll pace, webhooks used),
+        and its last identity check is forgotten, so the poll gate reads the
+        MAC at its address on its next poll and, if it is really another
+        Shelly, flags it and says so through the one existing path."""
         src_mac = mac_from_instance(msg.get("src", ""))
-        stored = {normalise_mac(d.pluginProps.get("mac_address", "")) for d in devs} - {""}
-        if not src_mac or not stored or src_mac in stored:
+        if not src_mac:
+            self._link_warned.discard(ip)
+            return True
+        wrong = getattr(self, "_link_wrong", None)
+        if wrong is None:
+            wrong = self._link_wrong = {}
+        verified = getattr(self, "_mac_verified", None)
+        accepted = False
+        for dev in devs:
+            stored = normalise_mac(dev.pluginProps.get("mac_address", ""))
+            if not stored or stored == src_mac:
+                wrong.pop(dev.id, None)
+                accepted = True
+            elif wrong.get(dev.id) != src_mac:
+                wrong[dev.id] = src_mac
+                if verified is not None:
+                    verified.pop(dev.id, None)
+        if accepted:
             self._link_warned.discard(ip)
             return True
         if ip not in self._link_warned:
             self._link_warned.add(ip)
-            log(f"The Shelly answering at {ip} is {src_mac}, not "
-                f"{join_names(sorted(stored))}. Nothing from it is being recorded until "
-                f"the device is found again by MAC.", level="WARNING")
+            self.logger.debug(f"live link {ip}: frames come from {src_mac}, not the "
+                              f"Shelly its devices are; not counted, the poll checks it")
         return False
 
     def _on_link_message(self, ip, msg):
-        """Route one message from a live link (called on the link's thread)."""
+        """Route one message from a live link (called on the link's thread).
+
+        Returns False when the frame was not accepted (no device of this plugin
+        at the address, or it comes from a different Shelly than they are), so
+        the link does not count it as being live; True otherwise."""
         if _is_stopping(self):
-            return
+            return False
+        accepted = False
         try:
             devs = self._link_devices(ip)
             if not devs or not self._link_identity_ok(ip, msg, devs):
-                return
+                return False
+            accepted = True
+            wrong = getattr(self, "_link_wrong", None) or {}
+            devs  = [d for d in devs if d.id not in wrong]
             now = time.time()
             if isinstance(msg.get("result"), dict):          # full status (keepalive)
                 status = msg["result"]
@@ -5523,7 +5777,7 @@ class Plugin(indigo.PluginBase):
                         self._link_dirty[dev.id] = 0.0       # apply on the next tick
                     else:
                         self._mark_online(dev)
-                return
+                return True
             method = msg.get("method")
             params = msg.get("params") or {}
             if method in ("NotifyStatus", "NotifyFullStatus"):
@@ -5556,6 +5810,7 @@ class Plugin(indigo.PluginBase):
                     self._link_event(devs, event, ip)
         except Exception as exc:
             self.logger.debug(f"live link {ip}: message not applied: {exc}")
+        return accepted
 
     def _link_event(self, devs, event, ip=None):
         """A button press pushed over the live link -> the same trigger the
@@ -5631,7 +5886,7 @@ class Plugin(indigo.PluginBase):
         # Push-only types (shellyHT, shellySmoke, shellyFlood) are not polled
 
     def _poll_relay(self, dev):
-        ip         = self._target_ip(dev)
+        ip         = self._target_ip(dev, poll=True)
         addon_temp = dev.pluginProps.get("addon_temp", False)
         chan       = self._pref_int(dev.pluginProps, "channel_id", 0)
         # Identity gate (v3.16.0): None means the box at that address is not
@@ -5963,21 +6218,32 @@ class Plugin(indigo.PluginBase):
         # differ. Nothing is logged and no trigger of this plugin fires.
         firmware_changed = []
         try:
-            offered = self._firmware_offered(ip, sysblk)
+            offered = self._firmware_offered(ip, sysblk, dev.pluginProps.get("mac_address", ""))
             if offered is not None:
                 firmware_new, firmware_changed = self._firmware_state_writes(dev, offered)
                 fields.update(firmware_new)
         except Exception as exc:
             self.logger.debug(f'[{dev.name}] firmware states skipped: {exc}')
 
+        # Stamped first: a write below that fails must not make the sweep
+        # run (and fail) again on every 10 s tick.
+        self.last_detail[dev.id] = time.time()
         if fields:
             self._capture_unhandled_fields(dev, fields)
         if firmware_changed:
-            dev.updateStatesOnServer(firmware_changed)
-        self.last_detail[dev.id] = time.time()
+            failed = getattr(self, "_fw_write_failed", None)
+            if failed is None:
+                failed = self._fw_write_failed = set()
+            try:
+                dev.updateStatesOnServer(firmware_changed)
+                failed.discard(dev.id)
+            except Exception as exc:
+                if dev.id not in failed:           # said once, not every sweep
+                    failed.add(dev.id)
+                    self.logger.debug(f'[{dev.name}] firmware states not written: {exc}')
 
     def _poll_uni(self, dev):
-        ip = self._target_ip(dev)
+        ip = self._target_ip(dev, poll=True)
         # Identity gate (v3.16.0): None means the box at that address is not
         # this device, or the device cannot be located - write nothing.
         if not ip:
@@ -6025,7 +6291,7 @@ class Plugin(indigo.PluginBase):
             self._poll_failed(dev, f"Uni poll error: {exc}")
 
     def _poll_cover(self, dev):
-        ip = self._target_ip(dev)
+        ip = self._target_ip(dev, poll=True)
         # Identity gate (v3.16.0): None means the box at that address is not
         # this device, or the device cannot be located - write nothing.
         if not ip:
@@ -6096,7 +6362,7 @@ class Plugin(indigo.PluginBase):
             self._poll_failed(dev, f"cover poll error: {exc}")
 
     def _poll_dimmer(self, dev):
-        ip     = self._target_ip(dev)
+        ip     = self._target_ip(dev, poll=True)
         has_pm = dev.pluginProps.get("has_pm", True)
         chan   = self._pref_int(dev.pluginProps, "channel_id", 0)
         # Identity gate (v3.16.0): None means the box at that address is not
@@ -6139,7 +6405,7 @@ class Plugin(indigo.PluginBase):
             self._poll_failed(dev, f"dimmer poll error: {exc}")
 
     def _poll_i4(self, dev):
-        ip = self._target_ip(dev)
+        ip = self._target_ip(dev, poll=True)
         # Identity gate (v3.16.0): None means the box at that address is not
         # this device, or the device cannot be located - write nothing.
         if not ip:
@@ -6186,7 +6452,7 @@ class Plugin(indigo.PluginBase):
           with the device's channel id, where `total_act_energy` IS the field
           (the old code called EM.GetStatus, which EM1 hardware doesn't answer).
         """
-        ip        = self._target_ip(dev)
+        ip        = self._target_ip(dev, poll=True)
         is_3phase = dev.pluginProps.get("is_3phase", False)
         chan      = self._pref_int(dev.pluginProps, "channel_id", 0)
         # Identity gate (v3.16.0): None means the box at that address is not
@@ -6294,7 +6560,7 @@ class Plugin(indigo.PluginBase):
             self._poll_failed(dev, f"EM poll error: {exc}")
 
     def _poll_rgbw(self, dev):
-        ip = self._target_ip(dev)
+        ip = self._target_ip(dev, poll=True)
         # Identity gate (v3.16.0): None means the box at that address is not
         # this device, or the device cannot be located - write nothing.
         if not ip:
@@ -6676,11 +6942,16 @@ class Plugin(indigo.PluginBase):
         unconfirmed = getattr(self, "_unconfirmed", None)
         if unconfirmed is not None:
             unconfirmed.discard(dev.id)      # v4.3.6: readings are live again
-        if was_failing:
+        checked = getattr(self, "_return_checked", None)
+        checked_at = checked.pop(dev.id, None) if checked is not None else None
+        if was_failing and (checked_at is None
+                            or (time.time() - checked_at) > IDENTITY_RETURN_FRESH):
             # A device that has been away may have come back at a different
             # address, or another device may now hold its old one. Check identity
             # on the next tick rather than waiting out the full verify interval.
+            # Not when the poll gate read its MAC for this very poll.
             self._mac_verified.pop(dev.id, None)
+        if was_failing:
             # It may have been updated, or swapped, while it was away.
             running = getattr(self, "_fw_running", None)
             if running is not None:
@@ -7519,6 +7790,20 @@ class Plugin(indigo.PluginBase):
                 ips.add(ip)
         return ips
 
+    def _devices_with_mac(self, mac, first=None):
+        """Every non-gateway device of this plugin with this MAC stored (the
+        channels of one Shelly), `first` included even if the list is stale."""
+        mac = normalise_mac(mac)
+        out = [first] if first is not None else []
+        seen = {first.id} if first is not None else set()
+        for dev in indigo.devices.iter("self"):
+            if dev.id in seen or dev.deviceTypeId in GATEWAY_CHILD_TYPES:
+                continue
+            if mac and normalise_mac(dev.pluginProps.get("mac_address", "")) == mac:
+                out.append(dev)
+                seen.add(dev.id)
+        return out
+
     def _existing_device_macs(self):
         """Return {MAC: dev} for all plugin devices that have mac_address stored."""
         result = {}
@@ -7538,8 +7823,12 @@ class Plugin(indigo.PluginBase):
         try:
             resp = self._rget(f"http://{ip}/rpc/Shelly.GetDeviceInfo", timeout=3)
             if resp.status_code == 200:
-                mac = resp.json().get("mac", "").strip()
+                mac = normalise_mac(resp.json().get("mac", ""))
                 if mac:
+                    holder = self._mac_held_elsewhere(dev, mac)
+                    if holder:
+                        self._say_learn_refused(dev, mac, ip, holder)
+                        return
                     with self._props_lock:   # atomic RMW vs dynamic capture (v3.14)
                         new_props = dict(dev.pluginProps)
                         new_props["mac_address"] = mac
@@ -8054,7 +8343,10 @@ class Plugin(indigo.PluginBase):
         existing_macs = self._existing_device_macs()
         folder_id     = self._get_or_create_device_folder()
 
+        unexpected = 0
         for i in range(1, 255):
+            if _is_stopping(self):
+                return                  # nothing is created or written once stopping
             ip = f"{subnet}.{i}"
             holding_create_lock = False
             if i % 64 == 0:
@@ -8092,15 +8384,21 @@ class Plugin(indigo.PluginBase):
 
                 # MAC-based match: device moved to a new IP — update the existing
                 # Indigo device rather than creating a duplicate.
-                mac_upper = mac.upper()
+                mac_upper = normalise_mac(mac)
                 if mac_upper and mac_upper in existing_macs:
                     old_dev     = existing_macs[mac_upper]
                     old_ip      = old_dev.pluginProps.get("ip_address", "")
                     was_offline = not old_dev.states.get("deviceOnline", True)
                     if old_ip != ip:
-                        new_props = dict(old_dev.pluginProps)
-                        new_props["ip_address"] = ip
-                        old_dev.replacePluginPropsOnServer(new_props)
+                        # Every channel of the Shelly moves, not just one.
+                        for sib in self._devices_with_mac(mac_upper, old_dev):
+                            if sib.pluginProps.get("ip_address", "").strip() == ip:
+                                continue
+                            with self._props_lock:
+                                new_props = dict(sib.pluginProps)
+                                new_props["ip_address"] = ip
+                                sib.replacePluginPropsOnServer(new_props)
+                            self._identity_cleared(sib)
                         # v3.13: keep the scan snapshots current — the freed
                         # old IP must be creatable for a NEW device later in
                         # this same run, and the new IP is now taken.
@@ -8243,8 +8541,16 @@ class Plugin(indigo.PluginBase):
                         f"-- created '{new_dev.name}'"
                     )
 
-            except Exception:
-                pass
+            except (OSError, ValueError):
+                pass                    # nothing there, or not a Shelly's answer
+            except Exception as exc:
+                # A device that could not be created or updated must say why,
+                # once a run; the rest go to the plugin's own log.
+                unexpected += 1
+                if unexpected == 1:
+                    log(f"[Discovery] {ip:<18} -- not completed: {exc}", level="WARNING")
+                else:
+                    self.logger.debug(f"[Discovery] {ip}: {exc}")
             finally:
                 if holding_create_lock:
                     self._create_lock.release()

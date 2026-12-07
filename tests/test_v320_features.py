@@ -106,7 +106,7 @@ def _relay_host(plugin_mod, payload):
     host = types.SimpleNamespace(
         logger=_logger(), log_activity=False, _switch_changed={}, fired=[],
         last_polled={}, fail_count={},
-        _target_ip=lambda dev: dev.pluginProps["ip_address"],
+        _target_ip=lambda dev, **_k: dev.pluginProps["ip_address"],
         _pref_int=plugin_mod.Plugin._pref_int,
         _rget=lambda url, params=None, timeout=None: FakeResp(payload),
         _get_total_wh=plugin_mod.Plugin._get_total_wh,
@@ -273,7 +273,7 @@ def test_apply_sends_one_setconfig_with_the_changes(plugin_mod, monkeypatch):
         return FakeResp({"restart_required": False})
 
     dev = FakeDev(1, "Fire", props={"manage_switch_settings": True, "auto_off_minutes": "120"})
-    host = types.SimpleNamespace(_rget=_rget, _target_ip=lambda d: "192.168.1.5",
+    host = types.SimpleNamespace(_rget=_rget, _target_ip=lambda d, **_k: "192.168.1.5",
                                  _pref_int=plugin_mod.Plugin._pref_int)
     changes = plugin_mod.Plugin._apply_switch_settings(host, dev)
     assert sent == [{"auto_off": True, "auto_off_delay": 7200.0}] and changes == sent[0]
@@ -339,7 +339,7 @@ def test_the_ring_is_saved_then_coloured(plugin_mod):
                 "on": {"rgb": [0, 100, 0], "brightness": 50}}}}})
         return FakeResp({"restart_required": False})
 
-    host = types.SimpleNamespace(_rget=_rget, _target_ip=lambda d: "192.168.1.5",
+    host = types.SimpleNamespace(_rget=_rget, _target_ip=lambda d, **_k: "192.168.1.5",
                                  _led_component=lambda d: "pluguk_ui", _led_applied={},
                                  _props_lock=threading.RLock(), logger=_logger())
     host._led_set = lambda ip, comp, leds: sent.append((comp, leds)) or FakeResp({})
@@ -356,7 +356,7 @@ def test_the_ring_is_saved_then_coloured(plugin_mod):
 # ── firmware ─────────────────────────────────────────────────────────────────
 
 def test_a_held_device_is_never_updated(plugin_mod):
-    host = types.SimpleNamespace(_target_ip=lambda d: (_ for _ in ()).throw(AssertionError))
+    host = types.SimpleNamespace(_target_ip=lambda d, **_k: (_ for _ in ()).throw(AssertionError))
     dev = FakeDev(1, "Computer Plug", props={"hold_firmware": True})
     assert plugin_mod.Plugin._update_firmware(host, dev) == "Computer Plug is held, so it was left alone"
 

@@ -104,6 +104,9 @@ class Pushover:
     def isEnabled(self):
         return True
 
+    def isRunning(self):
+        return True
+
     def executeAction(self, action_id, props=None, **_k):
         self.sent.append((action_id, dict(props or {})))
 
@@ -919,3 +922,274 @@ def test_the_menu_check_does_not_call_a_refusal_up_to_date(rig):
     assert not any("up to date" in line for _level, line in rig.log)
     assert levels(rig, "WARNING") == [
         f"[Desk Lamp Plug] ({IP}) firmware check failed: Resource unavailable"]
+
+
+# ── carried from the audit of 4.5.5 ─────────────────────────────────────────
+# N1: a notice is recorded as said only once it has been sent (or there is no
+# Pushover to send it through).
+
+def test_a_notice_whose_push_fails_is_sent_again_at_the_next_check(rig):
+    rig.house(FwDev())
+    rig.wire(_notice_script())
+    calls = []
+
+    def flaky(action_id, props=None, **_k):
+        calls.append(action_id)
+        if len(calls) == 1:
+            raise RuntimeError("Pushover is restarting")
+        rig.pushover.sent.append((action_id, dict(props or {})))
+    rig.pushover.executeAction = flaky
+    rig.p._firmware_daily_check()
+    assert rig.pushover.sent == [] and "firmwareAnnounced" not in rig.p.pluginPrefs
+    rig.p._firmware_daily_check()
+    assert len(rig.pushover.sent) == 1
+    assert json.loads(rig.p.pluginPrefs["firmwareAnnounced"]) == {MAC: "2.3.0"}
+    rig.p._firmware_daily_check()
+    assert len(rig.pushover.sent) == 1, "said once it went"
+
+
+def test_a_notice_waits_for_a_pushover_that_is_not_running_yet(rig):
+    rig.house(FwDev())
+    rig.wire(_notice_script())
+    rig.pushover.isRunning = lambda: False
+    rig.p._firmware_daily_check()
+    assert rig.pushover.sent == [] and "firmwareAnnounced" not in rig.p.pluginPrefs
+    rig.pushover.isRunning = lambda: True
+    rig.p._firmware_daily_check()
+    assert len(rig.pushover.sent) == 1
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["no Pushover", "Pushover disabled"])
+def test_without_pushover_the_event_log_line_is_the_notice(rig, monkeypatch, installed):
+    rig.house(FwDev())
+    rig.wire(_notice_script())
+    if installed:
+        rig.pushover.isEnabled = lambda: False
+    else:
+        monkeypatch.setattr(rig.mod.indigo.server, "getPlugin", lambda _id: None, raising=False)
+    rig.p._firmware_daily_check()
+    rig.p._firmware_daily_check()
+    assert len(rig.log) == 1 and rig.pushover.sent == []
+    assert json.loads(rig.p.pluginPrefs["firmwareAnnounced"]) == {MAC: "2.3.0"}
+
+
+# N2: the detail sweep is stamped before the update states are written.
+
+def test_a_refused_state_write_does_not_make_the_sweep_run_every_tick(rig):
+    dev = rig.house(FwDev(states={"sysUpdateAvailable": True, "sysUpdateVersion": "2.0.3",
+                                  "sysUptime": 86400}))
+    rig.wire({"Shelly.GetStatus": [status(sys={"available_updates": BETA_ONLY})]})
+
+    def refuse(kv):
+        raise RuntimeError("state write refused")
+    dev.updateStatesOnServer = refuse
+    rig.p._poll_detail(dev)
+    rig.p._poll_detail(dev)
+    assert rig.p.last_detail[dev.id] == rig.clock.now
+    said = [m for lvl, m in rig.p.logger.lines if "firmware states not written" in m]
+    assert len(said) == 1, "said once, not every sweep"
+    assert rig.log == []
+
+
+# N4: a remembered running version belongs to the Shelly it was read from.
+
+def test_a_version_remembered_from_another_shelly_is_not_used(rig):
+    dev = rig.house(FwDev(states={"sysUpdateAvailable": False, "sysUpdateVersion": "",
+                                  "sysUptime": 86400}))
+    rig.p._fw_running[IP] = (rig.clock.now, "1.0.0", "AABBCC0000FF")
+    wire = rig.wire({"Shelly.GetStatus": [_offering("2.3.0")],
+                     "Shelly.GetDeviceInfo": [Resp({**INFO_220, "mac": MAC})]})
+    rig.p._poll_detail(dev)
+    assert wire.sent("Shelly.GetDeviceInfo") == ["Shelly.GetDeviceInfo"], "read again"
+    assert dev.states["sysUpdateAvailable"] is True and dev.states["sysUpdateVersion"] == "2.3.0"
+    assert rig.p._fw_running[IP][1:] == ("2.2.0", MAC)
+
+
+def test_a_version_read_from_another_shelly_is_unknown(rig):
+    dev = rig.house(FwDev(states={"sysUpdateAvailable": False, "sysUpdateVersion": "",
+                                  "sysUptime": 86400}))
+    rig.wire({"Shelly.GetStatus": [_offering("2.3.0")],
+              "Shelly.GetDeviceInfo": [Resp({**INFO_220, "ver": "1.0.0", "mac": "AABBCC0000FF"})]})
+    rig.p._poll_detail(dev)
+    assert dev.batches == [], "never read as update available"
+    assert IP not in rig.p._fw_running
+
+
+# N6: the Shelly's own reason for a refusal sent with an error status.
+
+def test_an_update_refused_with_an_error_status_gives_the_shellys_reason(rig):
+    dev  = rig.house(FwDev())
+    wire = rig.wire(_update_script(**{"Shelly.Update": [
+        Resp({"code": -1, "message": "Not committed"}, status=500)]}))
+    rig.p.actionUpdateFirmware(_action(dev))
+    assert _result(rig) == "Firmware: Desk Lamp Plug could not be updated (Not committed)."
+    assert _sets(wire) == [] and wire.sent("Shelly.Update") == ["Shelly.Update"]
+
+
+def test_a_check_refused_with_an_error_status_gives_the_shellys_reason(rig):
+    rig.house(FwDev())
+    rig.wire({"Shelly.CheckForUpdate": [Resp({"code": -103, "message": "Not committed"},
+                                             status=500)]})
+    rig.p._menu_check_firmware_body()
+    assert levels(rig, "WARNING") == [
+        f"[Desk Lamp Plug] ({IP}) firmware check failed: Not committed"]
+
+
+def test_an_error_status_without_a_reason_still_fails(rig):
+    dev  = rig.house(FwDev())
+    rig.wire(_update_script(**{"Shelly.Update": [Resp("busy", status=503)]}))
+    rig.p.actionUpdateFirmware(_action(dev))
+    assert "could not be updated (503 error)" in _result(rig)
+
+
+# N7: plain ASCII digits, and a notice cut at a whole sentence.
+
+def test_a_version_is_ascii_digits_only(plugin_mod):
+    arabic_indic = "٢.٣.٠"          # 2.3.0 in another script's digits
+    assert plugin_mod.firmware_version_key(arabic_indic) is None
+    assert plugin_mod.firmware_is_newer(arabic_indic, "2.2.0") is False
+
+
+def test_a_notice_with_many_versions_ends_with_whole_sentences(plugin_mod):
+    waiting = [(f"Outbuilding Socket Number {n:02d} By The Far Wall", "2.2.0", f"2.3.{n}")
+               for n in range(30)]
+    title, body = plugin_mod.firmware_notice(waiting)
+    assert len(body) <= 1024
+    assert body.endswith("This notice is not repeated.")
+    assert "more versions as well." in body
+    for sentence in body.split(". ")[:-1]:
+        assert sentence.startswith(("Firmware ", "There ", "To install")), sentence
+    _plain_english(body)
+
+
+# N9: the gaps the audit's mutations went through.
+
+def test_channel_1_alone_is_put_back_by_its_own_id(rig):
+    ch1 = FwDev(101, "Twin Relay 1")
+    ch2 = FwDev(102, "Twin Relay 2", props={"channel_id": "1"})
+    rig.house(ch1, ch2)
+
+    def two(first, second):
+        return Resp({"sys": {"uptime": 9}, "switch:0": {"id": 0, "output": first},
+                     "switch:1": {"id": 1, "output": second}})
+
+    wire = rig.hook_wire(_update_script(**{"Shelly.GetStatus": [two(True, False),
+                                                                 two(True, True)]}))
+    # Indigo commands channel 0 while the Shelly updates: that must not stop
+    # channel 1 from going back.
+    wire.on("Shelly.Update", 1,
+            lambda: rig.p._switch_cmd_at.__setitem__((IP, 0), rig.clock.now + 1))
+    rig.p.actionUpdateFirmware(_action(ch1))
+    assert _sets(wire) == [(1, "false")]
+    assert [c["params"].get("id") for c in wire.calls if c["method"] == "Switch.GetConfig"] == [1]
+
+
+def test_a_command_to_channel_1_during_the_update_stops_its_put_back(rig):
+    ch1 = FwDev(101, "Twin Relay 1")
+    ch2 = FwDev(102, "Twin Relay 2", props={"channel_id": "1"})
+    rig.house(ch1, ch2)
+
+    def two(first, second):
+        return Resp({"sys": {"uptime": 9}, "switch:0": {"id": 0, "output": first},
+                     "switch:1": {"id": 1, "output": second}})
+
+    wire = rig.hook_wire(_update_script(**{"Shelly.GetStatus": [two(True, False),
+                                                                 two(True, True)]}))
+    wire.on("Shelly.Update", 1,
+            lambda: rig.p._switch_cmd_at.__setitem__((IP, 1), rig.clock.now + 1))
+    rig.p.actionUpdateFirmware(_action(ch1))
+    assert _sets(wire) == []
+
+
+def test_the_busy_lock_is_free_after_an_update(rig):
+    dev = rig.house(FwDev())
+    rig.wire(_update_script(before=True, after=True))
+    rig.p.actionUpdateFirmware(_action(dev))
+    rig.wire(_update_script(before=True, after=True))
+    rig.p.actionUpdateFirmware(_action(dev))
+    results = [m for m in levels(rig, "INFO") if m.startswith("Firmware: ")]
+    assert results == ["Firmware: Desk Lamp Plug is now on 2.3.0."] * 2
+    assert rig.p._firmware_busy.acquire(blocking=False)
+
+
+def test_an_update_is_not_started_once_the_plugin_is_stopping(rig):
+    dev = rig.house(FwDev())
+    wire = rig.wire(_update_script())
+    rig.p._stopping = True
+    assert "because the plugin is stopping" in rig.p._update_firmware(dev)
+    assert wire.sent() == []
+
+
+def test_update_all_stops_with_the_plugin(rig):
+    rig.house(FwDev(101, "Desk Lamp Plug"),
+              FwDev(102, "Kettle Plug", props={"ip_address": "192.168.1.51",
+                                               "mac_address": "AABBCC000012"}))
+    wire = rig.wire(_update_script())
+    rig.p._stopping = True
+    rig.p.menuUpdateFirmwareAll()
+    assert wire.sent() == []
+    assert not any("finished" in m for _lvl, m in rig.log)
+    assert rig.p._firmware_busy.acquire(blocking=False)
+
+
+def test_the_daily_check_says_nothing_if_the_plugin_stops_during_it(rig):
+    rig.house(FwDev())
+    wire = rig.hook_wire(_notice_script())
+    wire.on("Shelly.GetStatus", 1, lambda: setattr(rig.p, "_stopping", True))
+    rig.p._firmware_daily_check()
+    assert rig.pushover.sent == [] and rig.log == []
+
+
+def test_a_running_version_is_read_again_once_it_is_old(rig):
+    dev  = rig.house(FwDev(states={"sysUpdateAvailable": False, "sysUpdateVersion": "",
+                                   "sysUptime": 86400}))
+    age   = rig.p.FIRMWARE_VERSION_AGE
+    offer = {"available_updates": {"stable": {"version": "2.3.0"}}}
+    wire  = rig.wire({"Shelly.GetStatus": [status(sys={**offer, "uptime": 86400}),
+                                           status(sys={**offer, "uptime": 86400 + age - 60}),
+                                           status(sys={**offer, "uptime": 86400 + age + 60})],
+                      "Shelly.GetDeviceInfo": [Resp(INFO_220)]})
+    rig.p._poll_detail(dev)
+    rig.clock.now += age - 60
+    rig.p._mac_verified[dev.id] = rig.clock.now      # no identity read in the count
+    rig.p._poll_detail(dev)
+    assert len(wire.sent("Shelly.GetDeviceInfo")) == 1
+    rig.clock.now += 120
+    rig.p._mac_verified[dev.id] = rig.clock.now
+    rig.p._poll_detail(dev)
+    assert len(wire.sent("Shelly.GetDeviceInfo")) == 2
+
+
+def test_a_failed_version_read_is_not_remembered(rig):
+    dev  = rig.house(FwDev(states={"sysUpdateAvailable": False, "sysUpdateVersion": "",
+                                   "sysUptime": 86400}))
+    wire = rig.wire({"Shelly.GetStatus": [_offering("2.3.0")],
+                     "Shelly.GetDeviceInfo": [read_timeout, Resp(INFO_220)]})
+    rig.p._poll_detail(dev)
+    assert dev.batches == [] and IP not in rig.p._fw_running
+    rig.clock.now += 300
+    rig.p._poll_detail(dev)
+    assert len(wire.sent("Shelly.GetDeviceInfo")) == 2
+    assert dev.states["sysUpdateAvailable"] is True
+
+
+def test_update_all_skips_held_offline_and_current_shellys(rig):
+    current = FwDev(101, "Desk Lamp Plug")
+    offline = FwDev(102, "Kettle Plug", props={"ip_address": "192.168.1.51",
+                                               "mac_address": "AABBCC000012"})
+    held    = FwDev(103, "Porch Relay", props={"ip_address": "192.168.1.52",
+                                               "mac_address": "AABBCC000013",
+                                               "hold_firmware": True})
+    rig.house(current, offline, held)
+    rig.p.fail_count[offline.id] = 3
+    wire = rig.wire({"Shelly.CheckForUpdate": [Resp({})],
+                     "Shelly.GetDeviceInfo":  [read_timeout]})
+    rig.p.menuUpdateFirmwareAll()
+    assert "Shelly.Update" not in wire.sent()
+    assert [c["url"].split("/")[2] for c in wire.calls] == [IP, "192.168.1.51"]
+    finished = [m for m in levels(rig, "INFO") if m.startswith("Firmware update finished")]
+    assert len(finished) == 1
+    assert "no devices updated" in finished[0]
+    assert "Desk Lamp Plug is already up to date" in finished[0]
+    assert "Kettle Plug could not be reached" in finished[0]
+    assert "Porch Relay is held" in finished[0]
