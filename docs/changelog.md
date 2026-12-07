@@ -7,6 +7,20 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.6.0 — 7 December 2026
+
+A feature release that adds to what the plugin tells you, without changing anything it already did.
+
+**Two new states.** Energy Date (`energyDate`) sits beside today's energy figure on plugs, relays and energy meters, and says which day that figure belongs to, so a dashboard or script can tell today's figure from one left over from yesterday. Device Errors (`deviceErrors`) on plugs, relays, covers, dimmers, RGBW and energy meters lists the faults a Shelly reports about itself, such as overpower or overtemperature, in plain words. It is blank when there are none. A new fault gives one warning in the Event Log, and its clearing gives one line.
+
+**Two new triggers.** Device Came Back Online fires when a device that had gone offline answers again. Power Back Within Limit fires when a device that went over its power alert limit comes back under it.
+
+**Update Firmware on All Devices** now opens a confirm dialog first, and the Event Log then says which Shellys will be updated and which will not, and why. Cancel sends nothing. **Test Shelly Connection** shows where each Shelly's webhooks point. **Show Plugin Info** says which settings come from the secrets file (the names only, never the values), and the health summary shows each device's Lock Off and Hold Firmware settings without asking a Shelly that is already offline.
+
+Smaller fixes from the 4.5.12 audit: the websockets check also runs when you switch the live connection on in Configure; a poll that started before a device restarted no longer writes to it; and a few log lines now say only what actually happened.
+
+Nothing here adds a request to a Shelly on a timer. The new states are filled from replies the plugin already fetches.
+
 ## 4.5.14 — 7 December 2026
 
 Mostly a tidy of the tests, with a handful of small fixes from the 4.5.11 audit.

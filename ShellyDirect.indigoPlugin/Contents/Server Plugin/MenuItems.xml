@@ -76,8 +76,17 @@
 	</MenuItem>
 
 	<MenuItem id="menuUpdateFirmwareAll">
-		<Name>Update Firmware on All Devices</Name>
+		<Name>Update Firmware on All Devices...</Name>
+		<ButtonTitle>Update Firmware</ButtonTitle>
 		<CallbackMethod>menuUpdateFirmwareAll</CallbackMethod>
+		<ConfigUI>
+			<Field id="hlpUpdateAll" type="label">
+				<Label>Every Shelly that is offered newer firmware is updated, one at a time, and restarts as it does. Its outputs are put back afterwards where that is safe.</Label>
+			</Field>
+			<Field id="hlpUpdateLeft" type="label" fontSize="small">
+				<Label>Shellys with Hold Firmware ticked, and any that are offline, are left alone. The Event Log names the Shellys that will be updated, and those left alone and why, before anything is sent. Click Cancel to send nothing.</Label>
+			</Field>
+		</ConfigUI>
 	</MenuItem>
 
 	<MenuItem id="menuListBluDevices">

@@ -69,7 +69,7 @@ Until it can listen, the plugin sets up no webhooks, and **Reconfigure Webhooks*
 
 ## The log says "ignored a request" or "could not handle a request" (said at most once an hour)
 
-Something sent the webhook port a request the plugin could not use: a body that is not a button press it can read, or a button number that is not a whole number. The plugin answers it with an error and records nothing. A caller that goes quiet part way through is dropped after ten seconds without a word in the log. It says so at most once an hour for each kind, so a chatty device cannot fill the log. A device that sends it steadily is worth a look, and **Reconfigure Webhooks (All Devices)** puts the plugin's own webhooks back as they should be.
+Something sent the webhook port a request the plugin could not use: a body that is not a button press it can read, or a button number that is not a whole number. The plugin answers it with an error and records nothing. A caller that goes quiet part way through is dropped after ten seconds without a word in the log, and so is one that takes more than 20 seconds in all to send its request, however slowly it trickles in. It says so at most once an hour for each kind, so a chatty device cannot fill the log. A device that sends it steadily is worth a look, and **Reconfigure Webhooks (All Devices)** puts the plugin's own webhooks back as they should be.
 
 ## The log says "Webhooks skipped - no Indigo server IP configured"
 

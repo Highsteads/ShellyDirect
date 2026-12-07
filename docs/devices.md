@@ -9,6 +9,8 @@ Each Shelly you add becomes one Indigo device, or one for each output on a Shell
 
 Every device also has a **Device Online** state, which is true while the Shelly is answering and false once it has stopped.
 
+A relay, blind, dimmer, RGBW or energy meter also has a **Shelly Reports a Fault** state (state name `deviceErrors`). It holds any fault the Shelly itself reports, in plain words, such as "too hot" or "over its power limit and voltage too high", and is blank when there is none. It changes only when the fault does, from the plugin's regular check of the Shelly, and the Event Log has one warning when a fault appears and one line when it clears. A trigger of Indigo's own type **Device State Changed** can watch it.
+
 ## Live Connection to Indigo
 
 Every mains Shelly device — relays and plugs, the Uni, covers, dimmers, the RGBW, the i4 and energy meters — has a **Live Connection to Indigo** state, called `liveConnection` in scripts. It is true while the plugin's [live connection](live-connection.md) to that Shelly is up, and false when it is not. In the device's state list it reads **connected** or **not connected**.
@@ -64,6 +66,7 @@ For a plug or relay that switches something on and off. You control it with Indi
 | **Current (A)** | The current the load is drawing, in amps. |
 | **Energy Today (kWh)** | Energy used since midnight. The [Energy tracking](energy.md) page explains how it is counted. |
 | **Energy This Month (kWh)** | Energy used since the first of the month. |
+| **Energy Today Date** | The day **Energy Today (kWh)** belongs to, such as 2026-12-07, in the Mac's own time zone. It changes once a day. While a plug is offline its energy figure is kept and so is this date, so a date that is not today shows the figure is an old one. |
 | **Device Temperature (C)** | How warm the Shelly itself is. |
 | **Add-on Probe Temperature (C)** | The reading from a temperature probe on a Shelly Plus Add-on, if you have ticked **Has Temperature Add-on**. |
 | **Last Switched By** | Who or what switched it last — see below. |
@@ -133,6 +136,7 @@ Its **Channel** setting is 0 for a 3-phase meter and for the first clamp. A Pro 
 | **Current Phase A, B, C (A)** | The current on each phase. |
 | **Active Power Phase A, B, C (W)** | The power on each phase. |
 | **Energy Today (kWh)** and **Energy This Month (kWh)** | Energy since midnight and since the first of the month. |
+| **Energy Today Date** | The day **Energy Today (kWh)** belongs to. It is kept, with the figure, while the meter is offline, as on a relay. |
 
 Tick **3-Phase Meter** for a Pro 3EM or 3EM Gen 3, and all three phases are shown on one device. On a single-phase meter such as the Pro EM, each clamp is its own device and its readings are in the Phase A states.
 

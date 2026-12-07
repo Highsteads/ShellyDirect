@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14)
-# Date:        07-12-2026 23:19
-# Version:     4.5.14
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14)
+# Date:        07-12-2026 23:41
+# Version:     4.6.0
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -162,6 +162,96 @@ def energy_state_list(today_kwh, month_kwh):
         kv.append({"key": "energyKwhMonth", "value": round(month_kwh, 4),
                    "uiValue": f"{month_kwh:.3f} kWh"})
     return kv
+
+
+def energy_date_list(states, today_kwh, day):
+    """The energyDate write that goes with a day figure (finding 43): the
+    local day (ISO "YYYY-MM-DD") that energyKwhToday belongs to. Nothing when
+    no day figure is written this time (an offline device keeps its old date
+    beside its old figure, so a reader can tell), and nothing when the state
+    already shows that day: it is written once a day, not on every poll."""
+    if today_kwh is None or not day:
+        return []
+    if str(states.get("energyDate") or "") == day:
+        return []
+    return [{"key": "energyDate", "value": day}]
+
+
+# The Shelly's own error words (the `errors` list of a switch, cover, light or
+# meter status), as a person says them. A word not listed is shown in quotes,
+# so one added by a later firmware is seen rather than dropped.
+DEVICE_ERROR_WORDS = {
+    "overtemp":           "too hot",
+    "overpower":          "over its power limit",
+    "overvoltage":        "voltage too high",
+    "undervoltage":       "voltage too low",
+    "overcurrent":        "over its current limit",
+    "power_meter_failure": "power meter fault",
+    "phase_sequence":     "phases in the wrong order",
+    "no_load":            "no load",
+    "ctype_not_set":      "clamp type not set",
+    "cal_abort":          "calibration stopped",
+    "obstruction":        "obstruction",
+    "safety_switch":      "safety switch",
+}
+
+
+def device_errors_phrase(errors):
+    """The deviceErrors text for the `errors` list of a status (finding 156):
+    the words joined with commas and "and", "" when the list is empty. None
+    when `errors` is not a list at all, which says nothing either way."""
+    if not isinstance(errors, list):
+        return None
+    words = []
+    for raw in errors:
+        word = str(raw).strip()
+        if not word:
+            continue
+        shown = DEVICE_ERROR_WORDS.get(word.lower(), f'"{word}"')
+        if shown not in words:
+            words.append(shown)
+    if len(words) <= 1:
+        return "".join(words)
+    return f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def energy_figure_day(host, dev_id):
+    """The local day the energy figures just worked out for this device
+    belong to (energyDate, finding 43): the day _calc_energy recorded with
+    them, so a figure read just before midnight is not dated the next day.
+    Never a day after today (a clock stepping back), and today when no day
+    is recorded yet."""
+    today = str(_today())
+    data  = getattr(host, "energy_data", None)
+    lock  = getattr(host, "_energy_lock", None) or contextlib.nullcontext()
+    with lock:
+        entry = data.get(str(dev_id)) if isinstance(data, dict) else None
+        day = str(entry.get("last_kwh_date") or "") if isinstance(entry, dict) else ""
+    if len(day) != 10 or day > today:
+        return today
+    return day
+
+
+def device_errors_list(host, dev, data):
+    """The deviceErrors write for a whole status reply (finding 156), or []
+    when it reads the same as now. The Shelly's own `errors` list (a plug cut
+    by its own protection) as plain words, blank when there are none. One
+    line when an error appears, and one when it clears. A status that is not
+    a table, or whose `errors` is not a list, says nothing and changes
+    nothing."""
+    if not isinstance(data, dict):
+        return []
+    phrase = device_errors_phrase(data.get("errors", []))
+    if phrase is None:
+        return []
+    shown = str(dev.states.get("deviceErrors") or "")
+    if phrase == shown:
+        return []
+    if phrase:
+        log(f'[{dev.name}] the Shelly reports a fault: {phrase}', level="WARNING")
+    else:
+        log(f'[{dev.name}] the Shelly reports no fault now (it reported: {shown})')
+    return [{"key": "deviceErrors", "value": phrase}]
 
 
 def _today():
@@ -454,6 +544,44 @@ def classify_hooks(hooks, this_ip, wanted_urls, devices_by_id, server_ip="", por
         seen.add(key)
         have_urls.update(wanted_here)
     return delete, have_urls
+
+
+def webhook_target_summary(label, hooks, server_ip, port):
+    """One plain line for Test Shelly Connection (finding 125): whether this
+    plugin's webhooks on a Shelly point at this Mac. `hooks` is the Shelly's
+    Webhook.List. A Shelly with none, or with hooks to another address, is
+    said plainly: it is information, not a failure. Hooks that are not this
+    plugin's are not counted. Pure, so it is tested without a network."""
+    here, away = 0, {}
+    for hook in hooks or []:
+        if not isinstance(hook, dict):
+            continue
+        for url in hook.get("urls", []) or []:
+            if not is_plugin_hook_url(url):
+                continue
+            host, hport = _hook_host_port(url)
+            if server_ip and host == server_ip and hport == int(port or 0):
+                here += 1
+            else:
+                where = f"{host}:{hport}" if host else "an address that cannot be read"
+                away[where] = away.get(where, 0) + 1
+    total = here + sum(away.values())
+    if not total:
+        return f"{label} has no webhooks from this plugin."
+    if not server_ip:
+        return (f"{label} has {count_words(total, 'webhook')} from this plugin, but no "
+                f"Indigo server address is set to compare them with.")
+    mac = f"this Mac ({server_ip}:{port})"
+    if not away:
+        verb = "points" if here == 1 else "point"
+        return f"{label}: {'its' if here == 1 else 'all'} {count_words(here, 'webhook')} {verb} at {mac}."
+    n_away = sum(away.values())
+    verb = "points" if n_away == 1 else "point"
+    line = (f"{label}: {count_words(n_away, 'webhook')} {verb} at "
+            f"{join_names(sorted(away))}, not {mac}")
+    if here:
+        line += f", and {count_words(here, 'webhook')} at {mac}"
+    return line + "."
 
 
 def state_type_code(value):
@@ -1701,12 +1829,29 @@ def link_wait(backoff):
     return backoff * (1.0 - LINK_JITTER * random.random())
 
 
+# The run of each device a poll on this thread began under (AUDIT-P7 N3):
+# {(id(plugin), dev_id): run number}. Set only by Plugin._poll_device for the
+# length of one poll, so the live link's thread and every other caller are
+# untouched.
+_POLL_RUN = threading.local()
+
+
 def _dev_stopped(obj, dev_id):
     """True when the device was stopped or deleted and not started since: a
     poll or start thread already under way for it must then write no state
-    and put back no record that stopping dropped. A plain set read."""
+    and put back no record that stopping dropped. A plain set read.
+
+    Also True inside a poll that began before the device was stopped and
+    started again (an address change): that poll read the old address, so
+    it writes nothing; the new run's own poll follows within moments."""
     stopped = getattr(obj, "_stopped_ids", None)
-    return stopped is not None and dev_id in stopped
+    if stopped is not None and dev_id in stopped:
+        return True
+    taken = (getattr(_POLL_RUN, "runs", None) or {}).get((id(obj), dev_id))
+    if taken is None:
+        return False
+    runs = getattr(obj, "_dev_runs", None)
+    return runs is not None and runs.get(dev_id, 0) != taken
 
 
 def _note_polled(obj, dev_id):
@@ -2398,6 +2543,54 @@ class DeadlineReader(io.RawIOBase):
         return self._sock.recv_into(buf)
 
 
+def _package_version(name):
+    """'17.1' for an importable package, 'not installed' when it cannot be
+    imported. For the support banner only: nothing is installed or changed."""
+    try:
+        module = __import__(name)
+    except Exception:
+        return "not installed"
+    return str(getattr(module, "__version__", "") or "installed, version unknown")
+
+
+def support_banner_lines(host, devs):
+    """The extra support-banner lines a forum reply asks for (finding 162):
+    the two packages, where the settings came from (names only, never a
+    value), the timing settings, the log level, and how many devices are
+    held, locked or have no MAC stored. Reads only what the plugin holds:
+    nothing is sent to any Shelly."""
+    ws = _package_version("websockets")
+    too_old = getattr(host, "_websockets_too_old", None)
+    if too_old:
+        ws += " (too old for the live connection)"
+    from_secrets = [key for key, value in (
+        ("INDIGO_SERVER_IP",         _SECRETS_INDIGO_IP),
+        ("SHELLY_DISCOVERY_SUBNETS", _SECRETS_SHELLY_SUBNETS),
+        ("SHELLY_USERNAME",          _SECRETS_SHELLY_USER),
+        ("SHELLY_PASSWORD",          _SECRETS_SHELLY_PASS)) if value]
+    source = (f"IndigoSecrets.py for {join_names(from_secrets)}, the Configure dialog "
+              f"for the rest" if from_secrets else "the Configure dialog")
+    offline_min = getattr(host, "stale_minutes", None)
+    verify_min  = int(getattr(host, "mac_verify_secs", MAC_VERIFY_MINUTES * 60) // 60)
+    timing = (f"offline after {offline_min} min silent, identity checked every "
+              f"{verify_min} min, request timeout {getattr(host, 'timeout', '?')} s")
+    handler = getattr(host, "indigo_log_handler", None)
+    level = getattr(handler, "level", None)
+    level_name = logging.getLevelName(level) if isinstance(level, int) else "unknown"
+    mains = [d for d in devs if d.deviceTypeId not in GATEWAY_CHILD_TYPES]
+    held   = sum(1 for d in mains if as_bool(d.pluginProps.get("hold_firmware"), False))
+    locked = sum(1 for d in mains if d.deviceTypeId == "shellyRelay" and is_locked(d))
+    no_mac = sum(1 for d in mains
+                 if not normalise_mac(d.pluginProps.get("mac_address", "")))
+    return [
+        ("Packages:",       f"websockets {ws}, zeroconf {_package_version('zeroconf')}"),
+        ("Settings From:",  source),
+        ("Timing:",         timing),
+        ("Log Level:",      level_name),
+        ("Device Flags:",   f"{held} held, {locked} with Lock Off, {no_mac} with no MAC stored"),
+    ]
+
+
 class Plugin(indigo.PluginBase):
 
     # ---------------------------------------------------------------------------
@@ -2559,6 +2752,9 @@ class Plugin(indigo.PluginBase):
         self._stopping         = False   # v4.3.5: True once Indigo starts stopping us
         self._unconfirmed      = set()   # v4.3.6: started, no successful read yet
         self._stopped_ids      = set()   # stopped or deleted, not started since
+        self._dev_runs         = {}      # {dev_id: starts this run} (AUDIT-P7 N3)
+        self._went_offline     = set()   # marked offline, Device Went Offline fired (165)
+        self._prov_tick        = {}      # {str(dev_id): tick a first 0 was held in}
         self._links_checked    = 0.0
         self._live_lock        = threading.Lock()   # v4.5.0: one liveConnection write at a time
         self._link_status      = {}   # {dev_id: merged component status}
@@ -2724,6 +2920,11 @@ class Plugin(indigo.PluginBase):
         stopped = getattr(self, "_stopped_ids", None)
         if stopped is not None:
             stopped.discard(dev.id)
+        # AUDIT-P7 N3: a new run, so a poll begun under the last one (at the
+        # old address, perhaps) writes nothing when it ends.
+        runs = getattr(self, "_dev_runs", None)
+        if runs is not None:
+            runs[dev.id] = runs.get(dev.id, 0) + 1
         # v4.3.0: give a sensor the native state it reports through, first, so
         # the refresh below brings it into being.
         dev = self._sensor_display(dev)
@@ -2920,6 +3121,15 @@ class Plugin(indigo.PluginBase):
             self._price_checked = 0.0          # re-read the price on the next tick
             self.live_connection = as_bool(values_dict.get("live_connection"), True)
             self._links_checked = 0.0          # start or stop links on the next tick
+            # AUDIT-P7 N1: the live connection may only now be in use, so the
+            # websockets version is checked here too: one warning, and no link
+            # is tried that is bound to fail.
+            try:
+                Plugin._check_websockets_version(self)
+            except Exception as exc:
+                logger = getattr(self, "logger", None)
+                if logger is not None:
+                    logger.debug(f"websockets version not checked: {exc}")
             self.mac_verify_secs = max(60, self._pref_int(values_dict, "mac_verify_minutes",
                                                           MAC_VERIFY_MINUTES) * 60)
             self.indigo_log_handler.setLevel(self._pref_int(values_dict, "logLevel", logging.INFO))
@@ -3722,15 +3932,23 @@ class Plugin(indigo.PluginBase):
         return True
 
     def _menu_health_summary_body(self, values_dict=None, type_id=""):
-        """Log a formatted table showing status of every managed device."""
-        log("-" * 106)
+        """Log a formatted table showing status of every managed device.
+
+        Finding 163: Lock (Lock Off ticked) and Hold (Hold Firmware ticked)
+        columns, and no request to a device already marked offline: its
+        firmware column says so. An online device's firmware comes from the
+        version the plugin already holds where that is recent, and is asked
+        for only when it is not."""
+        bar = "-" * 118
+        log(bar)
         log(
             f"{'Device':<30} {'IP':<18} {'Type':<18} {'Online':<8} {'Live':<5} "
-            f"{'Firmware':<12} {'Last Seen'}"
+            f"{'Lock':<5} {'Hold':<5} {'Firmware':<12} {'Last Seen'}"
         )
-        log("-" * 106)
+        log(bar)
         now    = time.time()
         seen_n = 0
+        known  = getattr(self, "_fw_running", None) or {}
         for dev in sorted(indigo.devices.iter("self"), key=lambda d: d.name):
             if not dev.enabled:
                 continue
@@ -3747,8 +3965,16 @@ class Plugin(indigo.PluginBase):
             else:
                 age = f"{elapsed // 3600}h ago"
 
-            fw = "?"
-            if ip:
+            fw  = "?"
+            hit = known.get(ip) if ip else None
+            if not ip:
+                pass
+            elif not online:
+                fw = "offline"           # not asked again: it was not answering
+            elif (hit and 0 <= now - hit[0] < self.FIRMWARE_VERSION_AGE
+                  and isinstance(hit[1], str) and hit[1]):
+                fw = hit[1]
+            else:
                 try:
                     r = self._rget(f"http://{ip}/rpc/Shelly.GetDeviceInfo", timeout=2)
                     if r.status_code == 200:
@@ -3763,13 +3989,18 @@ class Plugin(indigo.PluginBase):
                 live = "-"
             else:
                 live = "Yes" if self._live_wanted(dev, now) else "No"
+            lock = ("Yes" if is_locked(dev) else "No") if dev.deviceTypeId == "shellyRelay" else "-"
+            if dev.deviceTypeId in GATEWAY_CHILD_TYPES or dev.deviceTypeId in PUSH_ONLY_TYPES:
+                hold = "-"
+            else:
+                hold = "Yes" if as_bool(dev.pluginProps.get("hold_firmware"), False) else "No"
             log(
                 f"{dev.name:<30} {ip:<18} {dev.deviceTypeId:<18} {status:<8} {live:<5} "
-                f"{fw:<12} {age}"
+                f"{lock:<5} {hold:<5} {fw:<12} {age}"
             )
             seen_n += 1
 
-        log("-" * 106)
+        log(bar)
         log(f"Total: {seen_n} device(s)")
         return True
 
@@ -5888,7 +6119,8 @@ class Plugin(indigo.PluginBase):
             self._store_ip(dev, found)
             log(f"[{dev.name}] found at {found} by MAC {mac} (was {stored or 'unset'}) "
                 f"- address updated")
-        self._mac_verified[dev.id] = now
+        if not _dev_stopped(self, dev.id):      # AUDIT-P7 N2: none for a deleted device
+            self._mac_verified[dev.id] = now
         self._identity_cleared(dev)
         return found
 
@@ -5919,6 +6151,8 @@ class Plugin(indigo.PluginBase):
         found = self._read_device_mac(ip)
         if found is None:
             return ""                       # nothing answered: try again next time
+        if _dev_stopped(self, dev.id):
+            return ""                       # stopped or deleted while it was asked
         self._mac_verified[dev.id] = now
         mac = normalise_mac(found)
         if not mac:
@@ -5927,8 +6161,8 @@ class Plugin(indigo.PluginBase):
         if holder:
             self._say_learn_refused(dev, mac, ip, holder)
             return ""
-        self._update_props(dev, {"mac_address": mac})
-        log(f"[{dev.name}] MAC {mac} recorded - this device is now identified by MAC")
+        if self._update_props(dev, {"mac_address": mac}):
+            log(f"[{dev.name}] MAC {mac} recorded - this device is now identified by MAC")
         return mac
 
     def _mac_held_elsewhere(self, dev, mac):
@@ -6020,7 +6254,8 @@ class Plugin(indigo.PluginBase):
             # wrong. Let the normal poll go ahead (and fail, if it is absent).
             return ip
         if found_mac == stored_mac:
-            self._mac_verified[dev.id] = now
+            if not _dev_stopped(self, dev.id):  # AUDIT-P7 N2: none for a deleted device
+                self._mac_verified[dev.id] = now
             if returning:
                 checked = getattr(self, "_return_checked", None)
                 if checked is None:
@@ -6686,8 +6921,13 @@ class Plugin(indigo.PluginBase):
                 f"nothing to hold", level="WARNING")
             return
         hold = as_bool(action.props.get("hold"), True)
-        if as_bool(dev.pluginProps.get("hold_firmware"), False) != hold:
-            self._update_props(dev, {"hold_firmware": hold})
+        if (as_bool(dev.pluginProps.get("hold_firmware"), False) != hold
+                and not self._update_props(dev, {"hold_firmware": hold})):
+            # AUDIT-P7 N5: the write was refused (the plugin is stopping, or
+            # the device is gone), so nothing changed and nothing is said.
+            self.logger.debug(f"[{dev.name}] Hold Firmware not changed: the device "
+                              f"could not be written")
+            return
         log(f"[{dev.name}] firmware is {'held: Update Firmware will leave it alone' if hold else 'no longer held'}")
 
     def menuUpdateFirmwareAll(self, values_dict=None, type_id=""):
@@ -6698,20 +6938,88 @@ class Plugin(indigo.PluginBase):
                 return
             try:
                 devs = self._firmware_candidates()
-                log(f"Updating firmware on {count_words(len(devs), 'Shelly', 'Shellys')}, "
-                    f"one at a time ...")
+                plan = self._firmware_plan(devs)
+                if plan is None:
+                    return                      # the plugin is stopping
+                update, notes = plan["update"], plan["notes"]
+                # Finding 123: what will be updated and what is left alone, in
+                # the log before any update is sent.
+                log(self._firmware_plan_line(plan))
                 results = []
-                for dev in devs:
+                for dev in update:
                     if _is_stopping(self):
                         return
                     results.append(self._update_firmware(dev))
                 done = [r for r in results if " is now on " in r]
                 log(f"Firmware update finished: {count_words(len(done), 'device')} updated. "
-                    + " ".join(r[:1].upper() + r[1:] + "." for r in results))
+                    + " ".join(r[:1].upper() + r[1:] + "." for r in results + notes))
             finally:
                 self._firmware_busy.release()
         threading.Thread(target=_run, daemon=True).start()
         return True
+
+    def _firmware_plan(self, devs):
+        """Sort the Shellys Update Firmware on All Devices was asked to update,
+        before anything is sent (finding 123). A held Shelly and one already
+        marked offline are left without a request. The rest are asked which
+        stable version they are offered (the read the update makes first
+        anyway): none means up to date. Returns {"update": [devices], "held",
+        "offline", "current", "unchecked": [names], "notes": [sentences for
+        the finished line]}, or None once the plugin is stopping."""
+        plan = {"update": [], "held": [], "offline": [], "current": [],
+                "unchecked": [], "notes": []}
+        for dev in devs:
+            if _is_stopping(self):
+                return None
+            name = dev.name
+            if self._firmware_held(dev):
+                plan["held"].append(name)
+                plan["notes"].append(f"{name} is held, so it was left alone")
+                continue
+            if not dev.states.get("deviceOnline", True):
+                plan["offline"].append(name)
+                plan["notes"].append(f"{name} is offline, so it was left alone")
+                continue
+            try:
+                ip = self._target_ip(dev)
+            except Exception as exc:
+                self.logger.debug(f"[{name}] firmware plan: {exc}")
+                ip = None
+            if not ip:
+                plan["offline"].append(name)
+                plan["notes"].append(f"{name} could not be reached")
+                continue
+            try:
+                target = self._ask_for_update(ip)
+            except Exception as exc:
+                plan["unchecked"].append(name)
+                plan["notes"].append(f"{name} could not be checked for an update ({exc}), "
+                                     f"so nothing was installed")
+                continue
+            if not target:
+                plan["current"].append(name)
+                plan["notes"].append(f"{name} is already up to date")
+                continue
+            plan["update"].append(dev)
+        return plan
+
+    @staticmethod
+    def _firmware_plan_line(plan):
+        """One Event Log line naming what Update Firmware on All Devices will
+        update and what it leaves alone, and why."""
+        update = [d.name for d in plan["update"]]
+        if update:
+            line = (f"Updating firmware on {count_words(len(update), 'Shelly', 'Shellys')}, "
+                    f"one at a time, each restarting as it updates: {join_names(update)}.")
+        else:
+            line = "No Shelly is offered newer firmware, so nothing will be updated."
+        for key, why in (("held", "held"), ("offline", "offline or not answering"),
+                         ("current", "already up to date"),
+                         ("unchecked", "could not be checked")):
+            names = plan[key]
+            if names:
+                line += f" Left alone, {why}: {join_names(names)}."
+        return line
 
     # ---------------------------------------------------------------------------
     # BLU sensors through a gateway's BTHome component (v3.20.0)
@@ -6961,8 +7269,10 @@ class Plugin(indigo.PluginBase):
             return False
 
     def _check_websockets_version(self):
-        """At start: when the websockets Python finds is older than the live
-        link needs, say so once, plainly, and keep polling. Nothing is
+        """At start, and after a Configure save (AUDIT-P7 N1: the save can
+        switch the live connection on, or clear the Shelly user name): when
+        the websockets Python finds is older than the live link needs, say
+        so once a run, plainly, and keep polling. Nothing is
         installed, upgraded or deleted. Returns the version found when it is
         too old, else None (not installed, unreadable, new enough, or the live
         connection is not in use)."""
@@ -6978,6 +7288,9 @@ class Plugin(indigo.PluginBase):
         if ver is None or ver >= WEBSOCKETS_MIN:
             return None
         self._websockets_too_old = found
+        if getattr(self, "_websockets_said", None) == found:
+            return found       # said already this run (a Configure save checks again)
+        self._websockets_said = found
         need = ".".join(str(n) for n in WEBSOCKETS_MIN)
         where = os.path.dirname(os.path.dirname(getattr(websockets, "__file__", "") or ""))
         found_in = f" in {where}" if where else ""
@@ -7049,8 +7362,14 @@ class Plugin(indigo.PluginBase):
             polled = getattr(self, "last_polled", None)
             for dev in self._link_devices(ip):
                 self._forget_link_status(dev.id)
-                if polled is not None and dev.id in polled:
+                if (polled is not None and dev.id in polled
+                        and not _dev_stopped(self, dev.id)):
                     polled[dev.id] = 0      # poll on the next tick
+                    # AUDIT-P7 N9: a stop on Indigo's thread at this instant
+                    # marks the device before it drops the record, so a
+                    # record put back after that drop is taken out again.
+                    if _dev_stopped(self, dev.id):
+                        polled.pop(dev.id, None)
         except Exception as exc:
             self.logger.debug(f"live link {ip}: held status not dropped: {exc}")
 
@@ -7346,9 +7665,24 @@ class Plugin(indigo.PluginBase):
             "shellyBluSensor": self._poll_blu_sensor,
         }
         fn = dispatch.get(dev.deviceTypeId)
-        if fn:
+        if not fn:
+            return      # push-only types (shellyHT, shellySmoke, shellyFlood) are not polled
+        # AUDIT-P7 N3: the device's run as this poll begins. A stop-then-start
+        # while the read is under way (an address change) moves the run on,
+        # and _dev_stopped then refuses every write this poll would make.
+        runs = getattr(self, "_dev_runs", None)
+        key  = (id(self), dev.id)
+        held = getattr(_POLL_RUN, "runs", None)
+        if held is None:
+            held = _POLL_RUN.runs = {}
+        outer = held.get(key)
+        if runs is not None and outer is None:
+            held[key] = runs.get(dev.id, 0)
+        try:
             fn(dev)
-        # Push-only types (shellyHT, shellySmoke, shellyFlood) are not polled
+        finally:
+            if outer is None:
+                held.pop(key, None)
 
     def _poll_relay(self, dev):
         ip         = self._target_ip(dev, poll=True)
@@ -7446,12 +7780,18 @@ class Plugin(indigo.PluginBase):
             if total_wh is not None:
                 today_kwh, month_kwh = self._calc_energy(dev.id, total_wh)
                 kv += energy_state_list(today_kwh, month_kwh)
+                kv += energy_date_list(dev.states, today_kwh, energy_figure_day(self, dev.id))
                 if today_kwh is not None:
                     mirror["kwh_today"] = f"{today_kwh:.4f}"
             else:
                 self.logger.debug(f'[{dev.name}] no aenergy.total this poll — energy preserved')
 
             self._check_power_alert(dev, watts)
+
+        if polled:
+            # Finding 156: only a poll's reply is a whole status, where no
+            # `errors` list means none. A pushed update may simply leave it out.
+            kv += device_errors_list(self, dev, data)
 
         if ip:
             try:
@@ -7694,7 +8034,13 @@ class Plugin(indigo.PluginBase):
         the online verdict — the fast poll owns that judgement, and a device
         that is answering Switch.GetStatus perfectly well must never be marked
         offline because an extra call timed out.
+
+        Nothing is read, written or recorded for a device stopped or deleted
+        before or during the sweep (AUDIT-P7 N2): its records were dropped and
+        must not come back.
         """
+        if _dev_stopped(self, dev.id):
+            return
         ip = self._target_ip(dev)
         if not ip:
             return
@@ -7703,6 +8049,8 @@ class Plugin(indigo.PluginBase):
             resp.raise_for_status()
             data = resp.json() or {}
         except Exception as exc:
+            if _dev_stopped(self, dev.id):
+                return
             # v4.3.6: stamp the failure too, or a dead device is retried (4 s
             # timeout) on every 10 s tick and holds up every other device.
             self.last_detail[dev.id] = time.time()
@@ -7741,6 +8089,8 @@ class Plugin(indigo.PluginBase):
         except Exception as exc:
             self.logger.debug(f'[{dev.name}] firmware states skipped: {exc}')
 
+        if _dev_stopped(self, dev.id):
+            return                  # stopped or deleted while it was read
         # Stamped first: a write below that fails must not make the sweep
         # run (and fail) again on every 10 s tick.
         self.last_detail[dev.id] = time.time()
@@ -7868,6 +8218,7 @@ class Plugin(indigo.PluginBase):
 
             if _dev_stopped(self, dev.id):
                 return                  # stopped or deleted while it was read
+            kv += device_errors_list(self, dev, data)
             if kv:
                 dev.updateStatesOnServer(kv)
             cover_mirror = {}
@@ -7925,6 +8276,7 @@ class Plugin(indigo.PluginBase):
 
             if _dev_stopped(self, dev.id):
                 return                  # stopped or deleted while it was read
+            kv += device_errors_list(self, dev, data)
             if kv:
                 dev.updateStatesOnServer(kv)
             self._mirror_states(dev, mirror)
@@ -8069,6 +8421,7 @@ class Plugin(indigo.PluginBase):
             if total_wh is not None:
                 today_kwh, month_kwh = self._calc_energy(dev.id, total_wh)
                 kv += energy_state_list(today_kwh, month_kwh)
+                kv += energy_date_list(dev.states, today_kwh, energy_figure_day(self, dev.id))
                 if today_kwh is not None:
                     mirror["kwh_today"] = f"{today_kwh:.4f}"
             else:
@@ -8076,6 +8429,7 @@ class Plugin(indigo.PluginBase):
 
             if _dev_stopped(self, dev.id):
                 return                  # stopped or deleted while it was read
+            kv += device_errors_list(self, dev, data)
             if kv:
                 dev.updateStatesOnServer(kv)
             if mirror:
@@ -8143,6 +8497,7 @@ class Plugin(indigo.PluginBase):
                            "uiValue": f"{watts:.1f} W"})
             if _dev_stopped(self, dev.id):
                 return                  # stopped or deleted while it was read
+            kv += device_errors_list(self, dev, data)
             dev.updateStatesOnServer(kv)
             self._mirror_states(dev, mirror)
             self._capture_unhandled_fields(dev, data)
@@ -8583,6 +8938,14 @@ class Plugin(indigo.PluginBase):
         if not dev.states.get("deviceOnline", True):
             dev.updateStateOnServer("deviceOnline", True)
             self._note_back_online(dev.name)
+        # Finding 165: Device Came Back Online, once, and only for a device
+        # whose Device Went Offline fired in this run. Not at plugin start for
+        # one that was already offline before it (its deviceOnline was False
+        # from the last run): nothing here saw it go.
+        went = getattr(self, "_went_offline", None)
+        if went is not None and dev.id in went and not _is_stopping(self):
+            went.discard(dev.id)
+            self._fire_trigger("deviceBackOnline", dev.id)
 
     # ---------------------------------------------------------------------------
     # Dynamic-state capture (Z2M v1.7.1 / Ecowitt v2.1 pattern)
@@ -8798,6 +9161,10 @@ class Plugin(indigo.PluginBase):
                 # reported as one line about the network (_flush_presence).
                 with presence_guard(self):
                     self._offline_batch.append((time.time(), dev.name, reason))
+                # Finding 165: the pair of this event fires when it answers again.
+                went = getattr(self, "_went_offline", None)
+                if went is not None:
+                    went.add(dev.id)
                 self._fire_trigger("deviceWentOffline", dev.id)
 
     # Devices stopping within this long of each other are reported together.
@@ -8947,8 +9314,9 @@ class Plugin(indigo.PluginBase):
             self.energy_data = {}
             self._energy_save_blocked = True
             log(f"The energy file could not be opened ({exc}). It is left as it is, "
-                f"and energy figures will not be saved until the plugin is restarted.",
-                level="ERROR")
+                f"and energy figures will not be saved until the plugin is restarted. "
+                f"Today's and this month's energy count from this restart until the "
+                f"file can be read again.", level="ERROR")
         except Exception as exc:
             # It was read but is not an energy file (a parse or shape fault).
             self.energy_data = {}
@@ -9014,11 +9382,14 @@ class Plugin(indigo.PluginBase):
                      "_webhook_setup_fails", "_confirm_attempt", "_return_checked",
                      "_link_wrong", "_started_ip", "_configure_locks",
                      "_switch_changed", "_poll_problem", "_led_applied",
-                     "_link_status", "_link_dirty", "_link_applied")
-    _DEVICE_SETS  = ("_webhook_bad", "_restarted", "_unconfirmed", "_link_poll_waiting")
+                     "_link_status", "_link_dirty", "_link_applied", "_dev_runs")
+    _DEVICE_SETS  = ("_webhook_bad", "_restarted", "_unconfirmed", "_link_poll_waiting",
+                     "_went_offline")
     # Sets of tuples whose first item is the device id.
     _DEVICE_KEYED = ("_identity_warned", "_learn_refused", "_foreign_warned",
                      "_switch_setting_warned")
+    # Dicts keyed by the device id as text, as the energy records are.
+    _DEVICE_TEXT_KEYED = ("_prov_tick",)
 
     def _forget_device_records(self, dev_id):
         """Drop every per-device record of a deleted device."""
@@ -9036,6 +9407,10 @@ class Plugin(indigo.PluginBase):
                 for key in [k for k in held
                             if isinstance(k, tuple) and k and k[0] == dev_id]:
                     held.discard(key)
+        for name in self._DEVICE_TEXT_KEYED:
+            held = getattr(self, name, None)
+            if isinstance(held, dict):
+                held.pop(str(dev_id), None)
         lock = getattr(self, "_relay_change_lock", None)
         changes = getattr(self, "_relay_changes", None)
         if lock is not None and isinstance(changes, dict):
@@ -9576,6 +9951,7 @@ class Plugin(indigo.PluginBase):
                 # stand all day while its plug may be drawing power.
                 if rebaselined and dev.enabled and not _is_stopping(self):
                     kv = energy_state_list(0.0, 0.0 if month_rolled else None)
+                    kv += energy_date_list(dev.states, 0.0, today_str)
                     try:
                         dev.updateStatesOnServer(kv)
                     except Exception as exc:
@@ -9696,6 +10072,7 @@ class Plugin(indigo.PluginBase):
         elif watts <= threshold and was_alerting:
             self.power_alert_active[dev.id] = False
             log(f'[{dev.name}] Power back within threshold: {watts:.1f} W')
+            self._fire_trigger("powerBackWithinLimit", dev.id)   # finding 164
 
     # ---------------------------------------------------------------------------
     # Trigger helpers
@@ -10663,7 +11040,7 @@ class Plugin(indigo.PluginBase):
             ("Auth Enabled:",      "Yes" if self.shelly_user else "No"),
             ("Firmware Notify:",   "Yes" if self.firmware_notify else "No"),
             ("Timestamps in Log:", "ON" if self.timestamp_enabled else "OFF"),
-        ]
+        ] + support_banner_lines(self, devs)
         return [(label, value) for label, value in extras
                 if label != "No Live Connection:" or missing]
 
@@ -10695,6 +11072,7 @@ class Plugin(indigo.PluginBase):
                     and d.deviceTypeId not in GATEWAY_CHILD_TYPES
                     and d.deviceTypeId not in PUSH_ONLY_TYPES]
             unreachable = []
+            hook_lines, hooks_read = [], set()
             for dev in devs:
                 ip = dev.pluginProps.get("ip_address", "").strip()
                 if not ip:
@@ -10703,11 +11081,20 @@ class Plugin(indigo.PluginBase):
                     r = self._rget(f"http://{ip}/rpc/Shelly.GetDeviceInfo", timeout=2)
                     if r.status_code != 200:
                         unreachable.append(f"{dev.name} ({ip}: HTTP {r.status_code})")
+                        continue
                 except Exception:
                     unreachable.append(f"{dev.name} ({ip}: no route/timeout)")
+                    continue
+                # Finding 125: the other direction. One read of the Shelly's
+                # webhook list (channels share one Shelly, so it is read once).
+                if ip not in hooks_read:
+                    hooks_read.add(ip)
+                    hook_lines.append(self._webhook_target_line(dev, ip))
             if unreachable:
                 problems.append(f"{len(unreachable)} device(s) unreachable: "
                                 + ", ".join(unreachable))
+            for line in hook_lines:
+                self.logger.info(f"Webhooks: {line}")
             if problems:
                 for pr in problems:
                     self.logger.error(f"Connection test FAILED — {pr}")
@@ -10718,6 +11105,22 @@ class Plugin(indigo.PluginBase):
         # Serial network I/O — run off the menu thread (estate rule).
         threading.Thread(target=_run_checks, daemon=True).start()
         return True
+
+    def _webhook_target_line(self, dev, ip):
+        """Read one Shelly's Webhook.List (read only) and say whether this
+        plugin's hooks on it point at this Mac (finding 125)."""
+        label = f"{dev.name} ({ip})"
+        try:
+            r = self._rget(f"http://{ip}/rpc/Webhook.List", timeout=2)
+            if r.status_code != 200:
+                return f"{label}: its webhooks could not be read (HTTP {r.status_code})."
+            body  = r.json()
+            hooks = body.get("hooks", []) if isinstance(body, dict) else None
+            if not isinstance(hooks, list):
+                return f"{label}: its webhook list could not be read."
+        except Exception as exc:
+            return f"{label}: its webhooks could not be read ({exc})."
+        return webhook_target_summary(label, hooks, self.server_ip, self.webhook_port)
 
     def menuToggleTimestamps(self):
         self.timestamp_enabled = not self.timestamp_enabled

@@ -273,9 +273,7 @@ def test_requirements_ask_for_the_version_the_code_needs(plugin_mod):
     assert pins == [f"websockets>={need}"]
 
 
-def test_startup_checks_the_version(plugin_mod):
-    src = inspect.getsource(plugin_mod.Plugin.startup)
-    assert "_check_websockets_version()" in src
+# The start check is run, not read: test_stop_guards_and_run_counter.py.
 
 
 # ── 4. props writes (findings 37, 66, 117) ──────────────────────────────────
@@ -520,7 +518,8 @@ def test_every_record_named_for_deletion_exists(plugin_mod):
     src = textwrap.dedent(inspect.getsource(mod.Plugin.__init__))
     assigned = {t.attr for node in ast.walk(ast.parse(src)) if isinstance(node, ast.Assign)
                 for t in node.targets if isinstance(t, ast.Attribute)}
-    for name in mod.Plugin._DEVICE_DICTS + mod.Plugin._DEVICE_SETS + mod.Plugin._DEVICE_KEYED:
+    for name in (mod.Plugin._DEVICE_DICTS + mod.Plugin._DEVICE_SETS
+                 + mod.Plugin._DEVICE_KEYED + mod.Plugin._DEVICE_TEXT_KEYED):
         assert name in assigned, name
 
 

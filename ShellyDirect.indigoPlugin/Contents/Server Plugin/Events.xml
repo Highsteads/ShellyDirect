@@ -54,6 +54,23 @@
 		</ConfigUI>
 	</Event>
 
+	<!-- ── Device Came Back Online ──────────────────────────────── -->
+	<!--
+	     The pair of Device Went Offline: fires once when a device that
+	     event fired for answers again. Not at plugin start for a device that
+	     was offline before the plugin started, and not for a device with
+	     Suppress Offline Alerts ticked (its offline event does not fire).
+	-->
+	<Event id="deviceBackOnline">
+		<Name>Device Came Back Online</Name>
+		<ConfigUI>
+			<Field id="deviceId" type="menu" defaultValue="any">
+				<Label>Device:</Label>
+				<List class="self" filter="self" method="getAllShellyDevices"/>
+			</Field>
+		</ConfigUI>
+	</Event>
+
 	<!-- ── BLU Button Pressed ──────────────────────────────────── -->
 	<!--
 	     Fires when a Shelly BLU Button or BLU RC Button 4 is pressed.
@@ -99,6 +116,21 @@
 	-->
 	<Event id="highPowerAlert">
 		<Name>High Power Alert</Name>
+		<ConfigUI>
+			<Field id="deviceId" type="menu" defaultValue="any">
+				<Label>Device:</Label>
+				<List class="self" filter="self" method="getPMDevices"/>
+			</Field>
+		</ConfigUI>
+	</Event>
+
+	<!-- ── Power Back Within Limit ──────────────────────────────── -->
+	<!--
+	     The pair of High Power Alert: fires once when the power of a device
+	     that raised the alert falls back to its threshold or below.
+	-->
+	<Event id="powerBackWithinLimit">
+		<Name>Power Back Within Limit</Name>
 		<ConfigUI>
 			<Field id="deviceId" type="menu" defaultValue="any">
 				<Label>Device:</Label>

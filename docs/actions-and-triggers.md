@@ -53,7 +53,9 @@ Create a new trigger and set its type to one of these under **Shelly Direct**.
 | **BLU Button Pressed** | A BLU Button or BLU RC Button 4 is pressed | The device or **Any BLU Device**, the kind of press — single, double, triple or long, or any — and on the RC Button 4, which button |
 | **Switched Outside Indigo** | A relay switches and Indigo did not switch it — its button, the Shelly app, its own timer, or coming back after a power cut | The relay or **Any Relay** |
 | **Device Went Offline** | A Shelly stops answering | The device or **Any Device** |
+| **Device Came Back Online** | A Shelly that **Device Went Offline** ran for answers again | The device or **Any Device** |
 | **High Power Alert** | A relay's power goes above its **Alert Threshold** — see [Energy tracking](energy.md) | The relay or **Any Device** |
+| **Power Back Within Limit** | A relay's power, after a **High Power Alert**, falls back to its **Alert Threshold** or below | The relay or **Any Device** |
 | **Several Devices Offline Together** | Three or more Shellys stop answering within three minutes of each other — usually the Wi-Fi or the router rather than the devices | Nothing to choose |
 
 A few notes:
@@ -61,6 +63,9 @@ A few notes:
 - On a relay, only a button wired to input 0 counts. On a Shelly with several outputs, it runs the trigger for the first output's device.
 - **Device Went Offline** does not run for a relay with **Suppress Offline Alerts** ticked.
 - **Several Devices Offline Together** runs once for the group. **Device Went Offline** still runs for each of them.
+- **Device Came Back Online** runs once each time a device comes back. It runs only for a device **Device Went Offline** ran for since the plugin started, so it does not run as every device answers after a restart, nor for a relay with **Suppress Offline Alerts** ticked.
+- **Power Back Within Limit** runs once each time the power comes back down, so each **High Power Alert** has one to match it.
+- To act on a fault the Shelly reports itself, such as running too hot, use Indigo's own **Device State Changed** trigger on the device's **Shelly Reports a Fault** state. See [Your devices](devices.md).
 - The relay's **Last Switched By** state says what switched it, if your trigger's actions need to know.
 - A relay that turns itself off on a timer counts as switched outside Indigo, even when Indigo switched it on. That includes the switch-off at the end of **On For Seconds** and of **Turn Off After**.
 - **Switched Outside Indigo** also runs when the plugin finds a change on the first reading after a gap: the first after the plugin starts, or after the Shelly or the Mac has been away. The change may have happened at any time in that gap, such as a plug coming back on after a power cut, and the line in the plugin's own log says so.

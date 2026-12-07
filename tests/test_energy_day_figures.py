@@ -421,7 +421,8 @@ def test_midnight_writes_zero_for_the_device_it_rebaselined(plugin_mod, monkeypa
         p.energy_data[str(d.id)] = {"day_baseline_wh": 100_000.0, "day_date": "2026-12-09",
                                     "month_baseline_wh": 90_000.0, "month_date": "2026-12"}
     p._midnight_reset("2026-12-10")
-    assert on.written == [[{"key": "energyKwhToday", "value": 0.0, "uiValue": "0.000 kWh"}]]
+    assert on.written == [[{"key": "energyKwhToday", "value": 0.0, "uiValue": "0.000 kWh"},
+                           {"key": "energyDate", "value": "2026-12-10"}]]
     assert off.written == [], "an offline device's baseline was not taken"
 
 
@@ -432,8 +433,9 @@ def test_midnight_writes_the_month_too_when_it_rolls(plugin_mod, monkeypatch, li
                           "month_baseline_wh": 90_000.0, "month_date": "2026-11"}
     p._midnight_reset("2026-12-01")
     keys = [x["key"] for x in dev.written[0]]
-    assert keys == ["energyKwhToday", "energyKwhMonth"]
-    assert all(x["value"] == 0.0 for x in dev.written[0])
+    assert keys == ["energyKwhToday", "energyKwhMonth", "energyDate"]
+    assert all(x["value"] == 0.0 for x in dev.written[0][:2])
+    assert dev.written[0][2]["value"] == "2026-12-01"
 
 
 def test_midnight_writes_nothing_once_stopping(plugin_mod, monkeypatch, lines):
@@ -592,7 +594,8 @@ def test_midnight_takes_a_device_dated_months_ahead_and_banks_nothing(plugin_mod
     assert entry["month_date"] == "2026-12" and "history" not in entry
     warned = _warnings(lines)
     assert len(warned) == 1 and "2027-03-01" in warned[0], "no stale-gap warning as well"
-    assert [x["key"] for x in dev.written[0]] == ["energyKwhToday", "energyKwhMonth"]
+    assert [x["key"] for x in dev.written[0]] == ["energyKwhToday", "energyKwhMonth",
+                                                  "energyDate"]
 
 
 def test_one_day_ahead_is_still_the_clock_stepping_back(plugin_mod, monkeypatch, lines):

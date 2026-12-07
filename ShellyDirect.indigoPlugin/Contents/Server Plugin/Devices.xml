@@ -192,6 +192,13 @@
 				<TriggerLabel>Energy This Month (kWh)</TriggerLabel>
 				<ControlPageLabel>Month kWh</ControlPageLabel>
 			</State>
+			<!-- The local day energyKwhToday belongs to, YYYY-MM-DD. An offline
+			     device keeps its last figure and that figure's date. -->
+			<State id="energyDate">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Energy Today Date</TriggerLabel>
+				<ControlPageLabel>Energy Date</ControlPageLabel>
+			</State>
 
 			<State id="deviceTempC">
 				<ValueType>Float</ValueType>
@@ -214,6 +221,13 @@
 				<ValueType>Boolean</ValueType>
 				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
 				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
+			</State>
+			<!-- The Shelly's own errors (too hot, over its power limit ...) in
+			     words, blank when there are none. -->
+			<State id="deviceErrors">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Shelly Reports a Fault</TriggerLabel>
+				<ControlPageLabel>Shelly Fault</ControlPageLabel>
 			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>
@@ -440,6 +454,13 @@
 				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
 				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
 			</State>
+			<!-- The Shelly's own errors (too hot, over its power limit ...) in
+			     words, blank when there are none. -->
+			<State id="deviceErrors">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Shelly Reports a Fault</TriggerLabel>
+				<ControlPageLabel>Shelly Fault</ControlPageLabel>
+			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>
 				<TriggerLabel>Device Online</TriggerLabel>
@@ -539,6 +560,13 @@
 				<ValueType>Boolean</ValueType>
 				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
 				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
+			</State>
+			<!-- The Shelly's own errors (too hot, over its power limit ...) in
+			     words, blank when there are none. -->
+			<State id="deviceErrors">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Shelly Reports a Fault</TriggerLabel>
+				<ControlPageLabel>Shelly Fault</ControlPageLabel>
 			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>
@@ -940,6 +968,13 @@
 				<TriggerLabel>Energy This Month (kWh)</TriggerLabel>
 				<ControlPageLabel>Month kWh</ControlPageLabel>
 			</State>
+			<!-- The local day energyKwhToday belongs to, YYYY-MM-DD. An offline
+			     device keeps its last figure and that figure's date. -->
+			<State id="energyDate">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Energy Today Date</TriggerLabel>
+				<ControlPageLabel>Energy Date</ControlPageLabel>
+			</State>
 
 			<!-- v4.5.0: Indigo's own websocket to this Shelly. Not wsConnected,
 			     which is the Shelly's outbound websocket to a server of its own. -->
@@ -947,6 +982,13 @@
 				<ValueType>Boolean</ValueType>
 				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
 				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
+			</State>
+			<!-- The Shelly's own errors (too hot, over its power limit ...) in
+			     words, blank when there are none. -->
+			<State id="deviceErrors">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Shelly Reports a Fault</TriggerLabel>
+				<ControlPageLabel>Shelly Fault</ControlPageLabel>
 			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>
@@ -1166,6 +1208,13 @@
 				<ValueType>Boolean</ValueType>
 				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
 				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
+			</State>
+			<!-- The Shelly's own errors (too hot, over its power limit ...) in
+			     words, blank when there are none. -->
+			<State id="deviceErrors">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Shelly Reports a Fault</TriggerLabel>
+				<ControlPageLabel>Shelly Fault</ControlPageLabel>
 			</State>
 			<State id="deviceOnline">
 				<ValueType>Boolean</ValueType>

@@ -1243,3 +1243,59 @@ def test_an_update_does_not_use_another_shellys_version(rig):
     said = rig.p._update_firmware(dev)
     assert "could not be read" in said
     assert "Shelly.Update" not in wire.sent()
+
+
+# ── finding 123: Update Firmware on All Devices says what it will do first ──
+
+def test_update_all_names_what_it_updates_and_leaves_before_sending(rig):
+    update  = FwDev(101, "Desk Lamp Plug")
+    current = FwDev(102, "Hall Plug", props={"ip_address": "192.168.1.53",
+                                             "mac_address": "AABBCC000014"})
+    offline = FwDev(103, "Kettle Plug", props={"ip_address": "192.168.1.51",
+                                               "mac_address": "AABBCC000012"},
+                    states={"deviceOnline": False})
+    held    = FwDev(104, "Porch Relay", props={"ip_address": "192.168.1.52",
+                                               "mac_address": "AABBCC000013",
+                                               "hold_firmware": True})
+    rig.house(update, current, offline, held)
+    offer = Resp({"stable": {"version": "2.3.0"}})
+    wire = rig.wire(_update_script(**{"Shelly.CheckForUpdate": [offer, Resp({}), offer]}))
+    rig.p.menuUpdateFirmwareAll()
+    hosts = {c["url"].split("/")[2] for c in wire.calls}
+    assert hosts == {IP, "192.168.1.53"}, "nothing at all is sent to a held or offline Shelly"
+    plan = [m for m in levels(rig, "INFO") if m.startswith("Updating firmware on")]
+    assert plan == ["Updating firmware on one Shelly, one at a time, each restarting as it "
+                    "updates: Desk Lamp Plug. Left alone, held: Porch Relay. Left alone, "
+                    "offline or not answering: Kettle Plug. Left alone, already up to date: "
+                    "Hall Plug."]
+    _plain_english(plan[0])
+    said = [m for _lvl, m in rig.log]
+    first_install = next(i for i, m in enumerate(said) if "installing firmware" in m)
+    assert said.index(plan[0]) < first_install, "the plan is logged before anything is sent"
+    assert wire.sent("Shelly.Update") == ["Shelly.Update"]
+    finished = [m for m in levels(rig, "INFO") if m.startswith("Firmware update finished")]
+    assert "Desk Lamp Plug is now on 2.3.0" in finished[0]
+    assert "Kettle Plug is offline, so it was left alone" in finished[0]
+    assert "Porch Relay is held" in finished[0] and "Hall Plug is already up to date" in finished[0]
+
+
+def test_update_all_with_nothing_offered_sends_no_update(rig):
+    rig.house(FwDev())
+    wire = rig.wire({"Shelly.CheckForUpdate": [Resp({})]})
+    rig.p.menuUpdateFirmwareAll()
+    assert wire.sent() == ["Shelly.CheckForUpdate"]
+    assert "No Shelly is offered newer firmware, so nothing will be updated." in \
+        " ".join(levels(rig, "INFO"))
+
+
+def test_update_all_has_a_confirm_step():
+    """Cancel in the dialog never calls the method, so nothing is sent."""
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+    root = ET.parse(Path(__file__).resolve().parent.parent / "ShellyDirect.indigoPlugin"
+                    / "Contents" / "Server Plugin" / "MenuItems.xml").getroot()
+    item = next(m for m in root.iter("MenuItem") if m.get("id") == "menuUpdateFirmwareAll")
+    assert item.findtext("ButtonTitle") == "Update Firmware"
+    assert item.find("ConfigUI") is not None and item.find("ConfirmMessage") is None
+    text = " ".join(f.findtext("Label") or "" for f in item.iter("Field"))
+    assert "restarts" in text and "Cancel" in text and "Hold Firmware" in text
