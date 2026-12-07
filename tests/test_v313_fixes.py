@@ -200,6 +200,10 @@ def _health_receiver(plugin_mod, devices, device_hooks, repair_sticks):
         _duplicate_device_ids=lambda: (set(), []),
         _rget=_rget,
         _configure_webhooks=_configure_webhooks,
+        # Identity is settled elsewhere (test_webhook_identity.py): every
+        # device here is the Shelly at its address.
+        _push_blocked=lambda dev: False,
+        _hooks_gate=lambda dev, ip: "ok",
         # These tests are about the back-off machine, so the judgement of a
         # hook list is the simplest one: any hook for this device will do. The
         # real judgement (classify_hooks) has its own tests in

@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.5.9 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.5.10 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -55,6 +55,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.5.10** — The Shelly username and password now go only to your own devices, never to a scanned address or a host that merely announces itself. Webhooks are created, changed or removed only on a Shelly the plugin has confirmed is the right one. **Accept Replaced Shellys** refuses a Shelly that already belongs to another of your devices.
 
 **v4.5.9** — The energy figures no longer take a bad reading as a starting point, so a new device's first day cannot show its lifetime total and today's figure does not step back. Today's energy reads 0 at midnight straight away. The energy file is saved within five minutes of a change, and an unreadable one is kept aside under a dated name, not overwritten. A stop of more than two days is no longer written to the history as one large day.
 

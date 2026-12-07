@@ -11,10 +11,10 @@ Open these with **Plugins → Shelly Direct → Configure**. They apply to every
 
 | Setting | What it does |
 |---|---|
-| **Indigo Server IP** | The network address of the Mac that runs Indigo, such as `192.168.1.5`. Your Shellys use it to send changes to Indigo. Without it the plugin does not set up any webhooks, and says so in the log. |
+| **Indigo Server IP** | The network address of the Mac that runs Indigo, such as `192.168.1.5`. Your Shellys use it to send changes to Indigo. Without it the plugin does not set up any webhooks, and says so once in the log. |
 | **Discovery Subnets** | The first three numbers of your Shellys' addresses, such as `192.168.1`. Separate more than one with commas. Discovery tries every address from `.1` to `.254` in each. The dialog will not save without one, unless it is in the shared file described below. |
 | **HTTP Request Timeout** | How long to wait for a Shelly to answer: 2, 3, 5 or 10 seconds. 3 seconds to start with. |
-| **Shelly Username** and **Shelly Password** | Only needed if you have set a password on your Shellys. All of them must share the same one. While these are set, the live connection is not used. |
+| **Shelly Username** and **Shelly Password** | Only needed if you have set a password on your Shellys. All of them must share the same one. While these are set, the live connection is not used. The plugin only sends them to an address one of your devices holds, and not while a different Shelly answers there. Discovery, and the check of a webhook's sender, never send them. |
 | **Webhook Listener Port** | The port number on the Indigo Mac that your Shellys call, 8178 to start with. Only change it if something else on the Mac already uses 8178. After changing it, restart the plugin with **Plugins → Shelly Direct → Reload**, and your Shellys are pointed at the new number by themselves. My Shelly Gen 1 plugin uses 8179, so the two can run together. |
 | **Live Connection to Each Shelly** | Ticked, the plugin keeps a connection open to each Shelly and every change arrives the moment it happens, with checks slowed to every five minutes. Unticked, it uses checks and webhooks only. It is ticked to start with. See [The live connection](live-connection.md). |
 | **Check Webhook Sender** | Ticked, a webhook is only accepted from the Shelly it names. Untick it only if a router between Indigo and your Shellys changes their addresses on the way. It is ticked to start with. |

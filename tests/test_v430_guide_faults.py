@@ -277,7 +277,8 @@ def _accept_host(plugin_mod, monkeypatch, answering, advertised=None):
         energy_data={}, _energy_lock=threading.RLock(), _save_energy_data=lambda: None,
         _log_activity=lambda msg: None,
         _configure_webhooks=lambda d: None)
-    for name in ("_identity_cleared", "_old_shelly_still_seen", "_restart_energy_count"):
+    for name in ("_identity_cleared", "_old_shelly_still_seen", "_restart_energy_count",
+                 "_mac_held_elsewhere", "_forget_link_status"):
         setattr(host, name, getattr(plugin_mod.Plugin, name).__get__(host))
     return host, logged
 

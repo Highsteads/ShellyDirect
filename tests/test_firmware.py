@@ -626,7 +626,7 @@ def test_a_second_update_while_one_runs_is_refused(rig):
     finally:
         rig.p._firmware_busy.release()
     assert levels(rig, "WARNING") == [
-        "A firmware update is already running; try again when it has finished"]
+        "A firmware update is already running. Try again when it has finished."]
     assert wire.sent() == [], "nothing at all is sent to the Shelly"
     assert rig.p._firmware_busy.acquire(blocking=False), "and the lock was not taken or lost"
 
@@ -1193,3 +1193,53 @@ def test_update_all_skips_held_offline_and_current_shellys(rig):
     assert "Desk Lamp Plug is already up to date" in finished[0]
     assert "Kettle Plug could not be reached" in finished[0]
     assert "Porch Relay is held" in finished[0]
+
+
+# ── carried from the audit of 4.5.7 ─────────────────────────────────────────
+# N3: the Event Log line is written once, however often the push is retried.
+
+def test_a_notice_whose_push_keeps_failing_is_logged_once(rig):
+    rig.house(FwDev())
+    rig.wire(_notice_script())
+    rig.pushover.executeAction = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down"))
+    rig.p._firmware_daily_check()
+    rig.p._firmware_daily_check()
+    rig.p._fw_logged = rig.p._fw_announced = None          # a plugin start
+    rig.p._firmware_daily_check()
+    notices = [m for _lvl, m in rig.log if m.startswith("New Shelly firmware")]
+    assert len(notices) == 1
+    assert "firmwareAnnounced" not in rig.p.pluginPrefs, "the push is still owed"
+    assert json.loads(rig.p.pluginPrefs["firmwareLogged"]) == {MAC: "2.3.0"}
+
+
+def test_a_newer_version_is_logged_again(rig):
+    rig.house(FwDev())
+    rig.wire(_notice_script("2.3.0"))
+    rig.pushover.executeAction = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down"))
+    rig.p._firmware_daily_check()
+    rig.wire(_notice_script("2.4.0"))
+    rig.p._firmware_daily_check()
+    assert len([m for _l, m in rig.log if m.startswith("New Shelly firmware")]) == 2
+
+
+# N9 (M49 and M51): the stored MAC reaches the version read, so a version
+# read from another Shelly that has taken the address is never used.
+
+OTHER_INFO = {**INFO_220, "mac": "AABBCC0000EE"}
+
+
+def test_the_daily_check_does_not_use_another_shellys_version(rig):
+    rig.house(FwDev())
+    rig.wire({"Shelly.GetStatus":     [_offering("2.3.0")],
+              "Shelly.GetDeviceInfo": [Resp(OTHER_INFO)]})
+    rig.p._firmware_daily_check()
+    assert rig.pushover.sent == []
+    assert not any(m.startswith("New Shelly firmware") for _l, m in rig.log)
+
+
+def test_an_update_does_not_use_another_shellys_version(rig):
+    dev = rig.house(FwDev())
+    wire = rig.wire(_update_script(**{"Shelly.GetDeviceInfo": [Resp(OTHER_INFO)]}))
+    said = rig.p._update_firmware(dev)
+    assert "could not be read" in said
+    assert "Shelly.Update" not in wire.sent()

@@ -325,6 +325,7 @@ def _webhook_plugin(plugin_mod, applied):
         _mdns_lock=threading.RLock(), _mdns_map={}, repairs=[])
     p._webhook_source_ok    = plugin_mod.Plugin._webhook_source_ok.__get__(p)
     p._link_live_for        = lambda d: False
+    p._push_blocked         = lambda d: False   # identity: test_webhook_identity.py
     p._note_back_online     = lambda *a: None
     p._apply_webhook_event  = lambda d, params: applied.append(("get", d.id))
     p._process_blu_event    = lambda d, payload: applied.append(("post", d.id))

@@ -21,10 +21,14 @@ The battery sensors, the H&T, Smoke and Flood, sleep between readings, so the pl
 
 When a Shelly is added, and whenever its address changes, the plugin sets up its webhooks on the Shelly for you.
 
+- **Only the right Shelly gets them.** Before writing any webhook, the plugin makes sure the Shelly at that address is the one the device belongs to, by reading its MAC address unless it did so in the last hour. If a different Shelly answers, or the Shelly answers without a readable MAC address, nothing is written and it tries again later. A healthy Shelly whose webhooks are already right is never written to.
 - **Webhooks you set up yourself are left alone.** The plugin only ever touches the ones it made.
 - **They are checked every six hours.** Any that have gone missing are put back. Any of the plugin's own that no longer belong on that Shelly are removed — one for a device you have deleted, one for a device that now lives on another Shelly, one pointing at an old address or port of the Indigo Mac, or a second copy of one already there.
 - **A Shelly that cannot be reached** when its webhooks are due is simply checked instead, and tried again later. It is only mentioned in the log after three failed tries in a row.
-- **Only the right Shelly is believed.** A webhook is only accepted from the Shelly it names. One arriving from any other address is ignored, reported once in the log, and removed from the Shelly that sent it. If a router between Indigo and your Shellys changes their addresses on the way, untick **Check Webhook Sender** in the plugin's settings.
+- **Only the right Shelly is believed.** A webhook is only accepted from the Shelly it names, at the address the device holds. When one arrives from another address, the plugin asks the sender for its MAC address. If it is the device's own Shelly at a new address, its webhooks are accepted from then on. If it is a different Shelly, the webhook is ignored, the log says so once, and that device's webhooks are removed from the sender. If the sender does not answer, the webhook is ignored and nothing is removed.
+- **A device showing "wrong device at" in the log** has its webhooks ignored quietly, and none are set up or removed for it, until the right Shelly is back or you accept the new one.
+- **A webhook for a device Indigo no longer has** is removed from the Shelly that sent it only when that Shelly has announced itself on the network and its MAC address, read there and then, matches. Otherwise it is ignored.
+- If a router between Indigo and your Shellys changes their addresses on the way, untick **Check Webhook Sender** in the plugin's settings.
 
 **Plugins → Shelly Direct → Reconfigure Webhooks (All Devices)** sets them all up again at once, which helps after a change to your network.
 

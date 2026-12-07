@@ -7,6 +7,18 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.10 — 7 December 2026
+
+The Shelly username and password now go only to your own devices. They used to be offered to any address the plugin asked, which included every address in a network scan and any host that announced itself as a Shelly. Now they are sent only to the stored address of an enabled device, and not while a different Shelly has been found there.
+
+Webhooks are written only to a Shelly the plugin has confirmed. Before it creates, changes or removes a webhook, at start and at the six-hourly check, the plugin makes sure the Shelly at the address is the one the device was set up with. If it is a different one, or it does not answer, nothing is written. A healthy plug gets no webhook writes at all, as before.
+
+A push from an address the plugin does not expect is no longer trusted on a network announcement alone. The plugin reads the sender's identity first. It removes webhooks from a Shelly it does not know only after confirming which Shelly that is, and it stops doing so when the plugin is stopping. A device with a different Shelly at its address ignores pushes until that is put right.
+
+**Accept Replaced Shellys** refuses when the Shelly found at the address already belongs to another of your devices, and names it. That stops two Shellys that have swapped addresses from each taking the other's device. After you accept a replacement, the old Shelly's last readings are dropped, so the energy figures cannot briefly show its lifetime total.
+
+The Event Log is tidier. The daily firmware notice is written once while a push keeps failing, the warning that the plugin cannot work out the server's address appears once, and a Shelly's refusal reason is kept to one short line. **Discover Shelly Devices** stops before creating or moving a device when the plugin is stopping.
+
 ## 4.5.9 — 7 December 2026
 
 The energy figures are more careful about what they do not know. A reading that is not a real number, or is negative, is ignored and never becomes the starting point for a day. A new device whose first reading is 0 and whose next is its lifetime total now shows 0 for today, not the lifetime total. Today's figure no longer steps back by a few watt-hours within a day. After a missed midnight, a figure worked out yesterday is not written as today's.

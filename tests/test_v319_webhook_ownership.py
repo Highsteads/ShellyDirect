@@ -169,10 +169,17 @@ def test_a_webhook_from_another_shelly_is_refused(plugin_mod):
     assert ok is False
 
 
-def test_a_device_that_has_just_moved_is_accepted_via_mdns(plugin_mod):
+def test_a_device_that_has_just_moved_is_accepted_once_its_mac_is_read_there(plugin_mod):
+    """mDNS alone is not believed (finding 47): anything can announce a MAC.
+    The MAC read at the sender's address is."""
     dev = FakeDev(5, "Moved", ip="192.168.1.20", mac="AABBCC000001")
     host = _sender_host(mdns={"AABBCC000001": ("192.168.1.21", 0, 0)})
+    host._sender_mac_cached = plugin_mod.Plugin._sender_mac_cached.__get__(host)
+    assert plugin_mod.Plugin._webhook_source_ok(host, dev, "192.168.1.21") is False
+    host._sender_macs = {"192.168.1.21": ("AABBCC000001", plugin_mod.time.time())}
     assert plugin_mod.Plugin._webhook_source_ok(host, dev, "192.168.1.21") is True
+    host._sender_macs = {"192.168.1.21": ("AABBCC000002", plugin_mod.time.time())}
+    assert plugin_mod.Plugin._webhook_source_ok(host, dev, "192.168.1.21") is False
 
 
 def test_the_check_can_be_switched_off_for_nat(plugin_mod):
@@ -180,18 +187,18 @@ def test_the_check_can_be_switched_off_for_nat(plugin_mod):
                                                 WASHER, CHARGER_IP) is True
 
 
-def test_a_refusal_is_reported_once_and_cleans_the_sender(plugin_mod, monkeypatch):
+def test_a_refusal_starts_one_sender_check_a_minute(plugin_mod, monkeypatch):
     started, logged = [], []
     monkeypatch.setattr(plugin_mod, "log", lambda m, level="INFO": logged.append((level, m)))
     monkeypatch.setattr(plugin_mod.threading, "Thread",
                         lambda target=None, args=(), daemon=None:
                             types.SimpleNamespace(start=lambda: started.append(args)))
     host = types.SimpleNamespace(_foreign_warned=set(), _webhook_repairs={},
-                                 _remove_hooks_for=lambda *a: None)
+                                 _check_foreign_sender=lambda *a: None)
     for _ in range(3):
         plugin_mod.Plugin._refuse_foreign_webhook(host, WASHER, CHARGER_IP)
-    assert len([m for lv, m in logged if lv == "WARNING"]) == 1
-    assert started == [(CHARGER_IP, WASHER.id)], "one clean-up, rate limited"
+    assert logged == [], "nothing is said before the sender's MAC is read"
+    assert started == [(WASHER, CHARGER_IP)], "one check, rate limited"
 
 
 # ── input event names ────────────────────────────────────────────────────────
