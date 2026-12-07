@@ -17,7 +17,7 @@ A feature release that adds to what the plugin tells you, without changing anyth
 
 **Update Firmware on All Devices** now opens a confirm dialog first, and the Event Log then says which Shellys will be updated and which will not, and why. Cancel sends nothing. **Test Shelly Connection** shows where each Shelly's webhooks point. **Show Plugin Info** says which settings come from the secrets file (the names only, never the values), and the health summary shows each device's Lock Off and Hold Firmware settings without asking a Shelly that is already offline.
 
-Smaller fixes from the 4.5.12 audit: the websockets check also runs when you switch the live connection on in Configure; a poll that started before a device restarted no longer writes to it; and a few log lines now say only what actually happened.
+Smaller fixes from the 4.5.12 audit: the websockets check also runs when you switch the live connection on in Configure, a poll that started before a device restarted no longer writes to it, and a few log lines now say only what actually happened.
 
 Nothing here adds a request to a Shelly on a timer. The new states are filled from replies the plugin already fetches.
 
