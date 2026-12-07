@@ -97,6 +97,7 @@ def test_each_sensor_type_gets_the_right_supports_props(plugin_mod, devices, typ
     dev = FakeDev(1, "Sensor", type_id=type_id)
     devices[1] = dev
     host = types.SimpleNamespace(_props_lock=threading.RLock(), logger=_logger())
+    host._update_props = plugin_mod.Plugin._update_props.__get__(host)
     got = plugin_mod.Plugin._sensor_display(host, dev)
     assert got is dev and dev.prop_writes == 1
     assert dev.pluginProps["SupportsOnState"] is on
@@ -278,7 +279,7 @@ def _accept_host(plugin_mod, monkeypatch, answering, advertised=None):
         _log_activity=lambda msg: None,
         _configure_webhooks=lambda d: None)
     for name in ("_identity_cleared", "_old_shelly_still_seen", "_restart_energy_count",
-                 "_mac_held_elsewhere", "_forget_link_status"):
+                 "_mac_held_elsewhere", "_forget_link_status", "_update_props"):
         setattr(host, name, getattr(plugin_mod.Plugin, name).__get__(host))
     return host, logged
 

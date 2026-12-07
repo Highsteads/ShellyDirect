@@ -21,7 +21,8 @@ It is on to start with. There is nothing to set up.
 
 - **Every minute** the plugin asks each Shelly for its full state down the connection, which keeps a quiet Shelly showing as online.
 - **If nothing is heard for two and a half minutes**, the connection is treated as down, and the Shelly is checked at its normal pace again.
-- **If the connection drops**, the plugin reconnects by itself, waiting five seconds at first and longer each time, up to two minutes. Checking and webhooks carry on meanwhile.
+- **If the connection drops**, the plugin reconnects by itself. After a connection that had been working for a minute or more, it tries again within five seconds. A Shelly that keeps dropping the connection straight away is tried after a longer wait each time, up to two minutes. Each wait is shortened a little at random, so that after a Wi-Fi cut the Shellys are not all tried at the same moment.
+- **When the connection drops**, the Shelly is checked on the plugin's next round, within ten seconds, and whatever the connection had last reported is forgotten. Checking and webhooks carry on until the connection is back.
 - **Every message carries the Shelly's MAC address**, and nothing is recorded from a Shelly that is not the one the plugin expects at that address. Its messages do not count towards the connection being up, so the device shows as not connected and is checked at its normal pace. The device's next check reads the MAC address at that address itself, and if it really is a different Shelly the Event Log says so once.
 - **Webhooks stay in place.** While the connection is up, a webhook for a switch or a button is ignored, so nothing happens twice. When it is down, webhooks take over.
 
@@ -43,4 +44,4 @@ Each mains Shelly device has a **Live Connection to Indigo** state (`liveConnect
 
 Do not use the `wsConnected` state for this. It says whether the Shelly has connected outwards to a websocket server of its own, and reads false on a Shelly that Indigo is connected to.
 
-The connection needs a small extra that Indigo installs along with the plugin. If it is missing, the Event Log says so once and the plugin carries on checking as before. Restarting the plugin once Indigo has finished installing it brings the connection up.
+The connection needs a small extra, the websockets package, version 15 or newer, which Indigo installs along with the plugin. If it is missing, the Event Log says so once and the plugin carries on checking as before. Restarting the plugin once Indigo has finished installing it brings the connection up. If the plugin finds an older version when it starts, the Event Log says which version it found, where, and how to replace it, and the plugin carries on checking as before. It never installs or removes anything itself.

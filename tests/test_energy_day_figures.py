@@ -47,6 +47,7 @@ class _Dev:
         self.id, self.name, self.deviceTypeId = dev_id, name, type_id
         self.pluginProps = {"ip_address": ip, "has_pm": True, "channel_id": "0"}
         self.states      = {"deviceOnline": online}
+        self.enabled     = True
         self.written     = []
 
     def updateStatesOnServer(self, kv):
@@ -529,8 +530,268 @@ def test_the_new_keys_are_plain_json_a_453_loader_accepts(plugin_mod, monkeypatc
     data = json.loads(raw)
     one = data["1"]
     assert one["last_kwh_date"] == "2026-12-07" and one["last_total_wh"] == 5_400.0
-    assert data["2"] == {"provisional_wh": 0.0}
+    assert data["2"] == {"provisional_wh": 0.0, "provisional_date": "2026-12-07"}
     for entry in data.values():
         assert isinstance(entry, dict)
         assert all(not (isinstance(v, float) and not math.isfinite(v)) for v in entry.values())
     assert os.path.exists(path)
+
+
+# ── 10. a date written while the clock read wrong (audit N1) ────────────────
+
+def test_a_reading_on_a_clock_months_ahead_does_not_freeze_the_day(plugin_mod, monkeypatch,
+                                                                   lines):
+    clock = Clock(monkeypatch, plugin_mod, "2027-03-01")      # the clock is wrong
+    p = make_plugin(plugin_mod, monkeypatch)
+    p._calc_energy(7, 100_000.0)
+    clock.set("2026-12-08")                                   # and is put right
+    today, month = p._calc_energy(7, 101_100.0)
+    assert today == 0.0 and month == 0.0, "counts afresh from now, not 1.1 kWh"
+    entry = p.energy_data["7"]
+    assert entry["day_date"] == "2026-12-08" and entry["month_date"] == "2026-12"
+    assert "history" not in entry, "nothing banked for the days in between"
+    warned = _warnings(lines)
+    assert len(warned) == 1 and "2027-03-01" in warned[0] and "2026-12-08" in warned[0]
+    assert p._calc_energy(7, 101_500.0)[0] == pytest.approx(0.4)
+    clock.set("2026-12-09")
+    assert p._calc_energy(7, 102_000.0)[0] == 0.0
+    assert entry["history"] == [{"date": "2026-12-08", "kwh": 0.9}], "the next day rolls over"
+    assert len(_warnings(lines)) == 1
+
+
+def test_a_month_months_ahead_rolls_over(plugin_mod, monkeypatch, lines):
+    Clock(monkeypatch, plugin_mod, "2026-12-08")
+    p = make_plugin(plugin_mod, monkeypatch)
+    p.energy_data["7"] = {"day_baseline_wh": 100_000.0, "day_date": "2026-12-08",
+                          "month_baseline_wh": 90_000.0, "month_date": "2027-03"}
+    today, month = p._calc_energy(7, 100_500.0)
+    assert today == pytest.approx(0.5) and month == 0.0
+    assert p.energy_data["7"]["month_date"] == "2026-12"
+
+
+def test_the_tick_does_not_wait_for_a_date_months_ahead(plugin_mod, monkeypatch, lines):
+    p = make_plugin(plugin_mod, monkeypatch)
+    runs = []
+    p._midnight_reset = lambda today: runs.append(today)
+    p.last_date = "2027-03-01"
+    assert p._check_date_change("2026-12-08") is True
+    assert runs == ["2026-12-08"] and p.last_date == "2026-12-08"
+    assert len(_warnings(lines)) == 1 and "2027-03-01" in _warnings(lines)[0]
+    assert p._check_date_change("2026-12-08") is False
+
+
+def test_midnight_takes_a_device_dated_months_ahead_and_banks_nothing(plugin_mod, monkeypatch,
+                                                                      lines):
+    dev = _Dev()
+    p = make_plugin(plugin_mod, monkeypatch, [dev], total=150_000.0)
+    p.energy_data["7"] = {"day_baseline_wh": 100_000.0, "day_date": "2027-03-01",
+                          "month_baseline_wh": 90_000.0, "month_date": "2027-03"}
+    p._midnight_reset("2026-12-08")
+    entry = p.energy_data["7"]
+    assert entry["day_baseline_wh"] == 150_000.0 and entry["day_date"] == "2026-12-08"
+    assert entry["month_date"] == "2026-12" and "history" not in entry
+    warned = _warnings(lines)
+    assert len(warned) == 1 and "2027-03-01" in warned[0], "no stale-gap warning as well"
+    assert [x["key"] for x in dev.written[0]] == ["energyKwhToday", "energyKwhMonth"]
+
+
+def test_one_day_ahead_is_still_the_clock_stepping_back(plugin_mod, monkeypatch, lines):
+    dev = _Dev()
+    p = make_plugin(plugin_mod, monkeypatch, [dev], total=150_000.0)
+    p.energy_data["7"] = {"day_baseline_wh": 100_000.0, "day_date": "2026-12-09"}
+    p._midnight_reset("2026-12-08")
+    assert p.energy_data["7"]["day_date"] == "2026-12-09", "already counts as today"
+    assert plugin_mod._too_far_ahead("2026-12-09", "2026-12-08") is False
+    assert plugin_mod._too_far_ahead("2026-12-10", "2026-12-08") is True
+    assert plugin_mod._too_far_ahead("2027-01", "2026-12-31") is False
+    assert plugin_mod._too_far_ahead("2027-01", "2026-12-30") is True
+    assert plugin_mod._too_far_ahead("", "2026-12-08") is False
+
+
+# ── 11. the held first 0 (audit N2, N5) ─────────────────────────────────────
+
+def test_a_held_first_zero_from_an_earlier_day_counts_from_the_next_reading(
+        plugin_mod, monkeypatch, lines):
+    clock = Clock(monkeypatch, plugin_mod, "2026-12-07")
+    p = make_plugin(plugin_mod, monkeypatch)
+    p._calc_energy(1, 0.0)
+    assert p.energy_data["1"]["provisional_date"] == "2026-12-07"
+    clock.set("2026-12-08")
+    today, month = p._calc_energy(1, 820.0)
+    assert today == 0.0 and month == 0.0, "yesterday's use is not today's"
+    assert p.energy_data["1"]["day_baseline_wh"] == 820.0
+    assert "provisional_date" not in p.energy_data["1"]
+
+
+def test_a_held_first_zero_with_no_date_counts_from_the_next_reading(plugin_mod, monkeypatch,
+                                                                     lines):
+    Clock(monkeypatch, plugin_mod, "2026-12-07")
+    p = make_plugin(plugin_mod, monkeypatch)
+    p.energy_data["1"] = {"provisional_wh": 0.0}             # as 4.5.9 to 4.5.11 kept it
+    assert p._calc_energy(1, 300.0) == (0.0, 0.0)
+    assert p.energy_data["1"]["day_baseline_wh"] == 300.0
+
+
+def test_a_second_zero_in_the_same_tick_is_not_agreement(plugin_mod, monkeypatch, lines):
+    Clock(monkeypatch, plugin_mod, "2026-12-07")
+    p = make_plugin(plugin_mod, monkeypatch)
+    p._tick_last = 1000.0
+    assert p._calc_energy(1, 0.0) == (0.0, 0.0)               # the poll thread
+    assert p._calc_energy(1, 0.0) == (0.0, 0.0)               # the link, same status
+    assert "day_baseline_wh" not in p.energy_data["1"]
+    p._tick_last = 1010.0
+    assert p._calc_energy(1, 3_446_590.0) == (0.0, 0.0), "the lifetime is not today's"
+    assert p.energy_data["1"]["day_baseline_wh"] == 3_446_590.0
+
+
+def test_a_second_zero_on_a_later_tick_agrees(plugin_mod, monkeypatch, lines):
+    Clock(monkeypatch, plugin_mod, "2026-12-07")
+    p = make_plugin(plugin_mod, monkeypatch)
+    p._tick_last = 1000.0
+    p._calc_energy(1, 0.0)
+    p._tick_last = 1010.0
+    assert p._calc_energy(1, 0.0) == (0.0, 0.0)
+    assert p.energy_data["1"]["day_baseline_wh"] == 0.0
+    assert p._calc_energy(1, 250.0)[0] == pytest.approx(0.25)
+
+
+# ── 12. midnight leaves a disabled device alone (audit N3) ──────────────────
+
+def test_midnight_writes_nothing_to_a_disabled_device(plugin_mod, monkeypatch, lines):
+    dev = _Dev()
+    dev.enabled = False
+    p = make_plugin(plugin_mod, monkeypatch, [dev], total=150_000.0)
+    p.energy_data["7"] = {"day_baseline_wh": 100_000.0, "day_date": "2026-12-09"}
+    p._midnight_reset("2026-12-10")
+    assert dev.written == [], "nothing polls it, so a 0 would stand all day"
+    assert p.energy_data["7"]["history"] == [{"date": "2026-12-09", "kwh": 50.0}]
+
+
+# ── 13. the energy file (audit N4, N6, N8, N7b) ─────────────────────────────
+
+def test_a_file_that_cannot_be_opened_is_left_where_it_is(plugin_mod, monkeypatch, lines,
+                                                         tmp_path):
+    Clock(monkeypatch, plugin_mod, "2026-12-07")
+    path = tmp_path / "energy_data.json"
+    path.write_text('{"1": {"day_baseline_wh": 5.0}}', encoding="utf-8")
+
+    def _refused(*a, **k):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(plugin_mod, "open", _refused, raising=False)
+    p = make_plugin(plugin_mod, monkeypatch, path=path)
+    p._load_energy_data()
+    monkeypatch.delattr(plugin_mod, "open")
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["energy_data.json"], "not renamed"
+    assert len(_errors(lines)) == 1 and "could not be opened" in _errors(lines)[0]
+    p.energy_data["1"] = {"day_baseline_wh": 9.0}
+    assert p._save_energy_data() is False
+    assert json.loads(path.read_text(encoding="utf-8")) == {"1": {"day_baseline_wh": 5.0}}
+
+
+def test_the_new_file_keeps_the_permissions_of_the_one_kept_aside(plugin_mod, monkeypatch,
+                                                                  lines, tmp_path):
+    Clock(monkeypatch, plugin_mod, "2026-12-07")
+    path = tmp_path / "energy_data.json"
+    path.write_text("{broken", encoding="utf-8")
+    os.chmod(path, 0o600)
+    p = make_plugin(plugin_mod, monkeypatch, path=path)
+    p._load_energy_data()
+    p.energy_data["1"] = {"day_baseline_wh": 5.0}
+    assert p._save_energy_data() is True
+    assert (os.stat(path).st_mode & 0o777) == 0o600
+
+
+def test_the_real_save_clears_the_unsaved_flag(plugin_mod, monkeypatch, lines, tmp_path):
+    p = make_plugin(plugin_mod, monkeypatch, path=tmp_path / "energy_data.json")
+    p.energy_data = {"1": {"day_baseline_wh": 5.0}}
+    p._energy_dirty = True
+    assert p._save_energy_data() is True
+    assert p._energy_dirty is False, "else the file is rewritten every five minutes for ever"
+
+
+def test_the_stale_gap_warning_says_today_counts_from_now(plugin_mod, monkeypatch, lines):
+    dev = _Dev()
+    p = make_plugin(plugin_mod, monkeypatch, [dev], total=150_000.0)
+    p.energy_data["7"] = {"day_baseline_wh": 100_000.0, "day_date": "2026-12-01"}
+    p._midnight_reset("2026-12-10")
+    warned = _warnings(lines)
+    assert len(warned) == 1 and "counts from now" in warned[0]
+    assert "from midnight as usual" not in warned[0], "a late reset does not start at midnight"
+
+
+# ── 14. what the unsaved flag and the step-back rule cover (audit N7) ───────
+
+def test_an_in_place_rollover_and_a_second_strike_are_unsaved(plugin_mod, monkeypatch, lines):
+    clock = Clock(monkeypatch, plugin_mod, "2026-12-07")
+    p = make_plugin(plugin_mod, monkeypatch)
+    p._calc_energy(1, 100_000.0)
+    p._calc_energy(1, 100_500.0)
+    p._energy_dirty = False
+    clock.set("2026-12-08")
+    p._calc_energy(1, 101_000.0)                       # rolled over in place
+    assert p._energy_dirty is True
+    p._energy_dirty = False
+    p._calc_energy(1, 10.0)                            # first strike
+    p._calc_energy(1, 12.0)                            # second strike: re-baselined
+    assert p.energy_data["1"]["day_baseline_wh"] == 12.0
+    assert p._energy_dirty is True
+
+
+def test_the_month_holds_when_the_clock_steps_back_across_a_month_end(
+        plugin_mod, monkeypatch, lines):
+    clock = Clock(monkeypatch, plugin_mod, "2027-01-01")
+    p = make_plugin(plugin_mod, monkeypatch)
+    p._calc_energy(1, 100_000.0)
+    clock.set("2026-12-31")                            # stepped back over midnight
+    _today, month = p._calc_energy(1, 100_300.0)
+    assert month == pytest.approx(0.3)
+    assert p.energy_data["1"]["month_date"] == "2027-01"
+
+
+def test_a_small_step_back_counts_only_within_the_same_day(plugin_mod, monkeypatch, lines):
+    """last_total_wh from yesterday does not hold today's figure up."""
+    Clock(monkeypatch, plugin_mod, "2026-12-08")
+    p = make_plugin(plugin_mod, monkeypatch)
+    p.energy_data["1"] = {"day_baseline_wh": 100_000.0, "day_date": "2026-12-08",
+                          "month_baseline_wh": 90_000.0, "month_date": "2026-12",
+                          "last_total_wh": 100_040.0, "last_kwh_date": "2026-12-07"}
+    assert p._calc_energy(1, 100_010.0)[0] == pytest.approx(0.01)
+
+
+def test_the_tick_checks_the_date_and_saves(plugin_mod, monkeypatch, lines):
+    Clock(monkeypatch, plugin_mod, "2026-12-08")
+    p = make_plugin(plugin_mod, monkeypatch)
+
+    class Stop(Exception):
+        pass
+
+    def _sleep(_s):
+        raise Stop()
+    dates, saves = [], []
+    p.StopThread          = Stop
+    p.sleep               = _sleep
+    p._check_date_change  = lambda today: dates.append(today)
+    p._save_energy_if_dirty = lambda now: saves.append(now)
+    p._note_tick          = lambda now: None
+    p._note_tick_done     = lambda now: None
+    p._retry_listener     = lambda now: None
+    p._flush_presence     = lambda now=None: None
+    p._apply_link_updates = lambda now: None
+    p._sync_live_states   = lambda now: None
+    for name in ("last_webhook_check", "_links_checked", "_price_checked", "last_firmware_check"):
+        setattr(p, name, 1e12)
+    p.firmware_notify = False
+    p.runConcurrentThread()
+    assert dates == ["2026-12-08"], "the pinned date, not the host's"
+    assert len(saves) == 1
+
+
+def test_a_first_strike_does_not_trust_a_month_far_ahead(plugin_mod, monkeypatch, lines):
+    """N1: the held month figure is not this month's when its month_date was
+    written with the clock months ahead."""
+    Clock(monkeypatch, plugin_mod, "2026-12-10")
+    p = make_plugin(plugin_mod, monkeypatch)
+    p.energy_data["9"] = {"day_baseline_wh": 100_000.0, "day_date": "2026-12-10",
+                          "month_baseline_wh": 90_000.0, "month_date": "2027-03",
+                          "last_today_kwh": 0.4, "last_month_kwh": 10.4}
+    assert p._calc_energy(9, 0.0) == (0.4, None)

@@ -17,7 +17,7 @@ import os
 import sys
 import types
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import DEFAULT, MagicMock
 
 import pytest
 
@@ -35,6 +35,22 @@ _indigo.server     = MagicMock()
 _indigo.server.version    = "2025.2"
 _indigo.server.apiVersion = "3.0"
 _indigo.devices    = MagicMock()
+
+
+def _device_by_id(dev_id):
+    """indigo.devices[id] answers from what indigo.devices.iter() lists, as
+    Indigo's own does, so a test that lists its devices also gets them when
+    the plugin fetches one fresh by id (it re-reads a device before a props
+    write). An id that is not listed gets what it got before: the mock's
+    return_value, which a test may set. A test may also replace the whole
+    collection."""
+    for dev in _indigo.devices.iter():
+        if getattr(dev, "id", None) == dev_id:
+            return dev
+    return DEFAULT
+
+
+_indigo.devices.__getitem__.side_effect = _device_by_id
 _indigo.variables  = MagicMock()
 _indigo.variable   = MagicMock()
 _indigo.trigger    = MagicMock()

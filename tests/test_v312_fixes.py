@@ -255,9 +255,11 @@ def _rgbw_receiver(config_payload, status=200):
     return types.SimpleNamespace(_rget=_rget, _props_lock=threading.RLock())
 
 
-def test_rgbw_profile_detected_and_cached(plugin_mod):
+def test_rgbw_profile_detected_and_cached(plugin_mod, monkeypatch):
     dev = FakeDev(60, "Strip", type_id="shellyRGBW", ip="192.168.1.60")
+    monkeypatch.setattr(plugin_mod.indigo.devices, "iter", lambda *a, **k: [dev])
     receiver = _rgbw_receiver({"rgbw:0": {}, "sys": {}})
+    receiver._update_props = plugin_mod.Plugin._update_props.__get__(receiver)
     prof = plugin_mod.Plugin._rgbw_component(receiver, dev, "192.168.1.60")
     assert prof == "rgbw"
     assert dev.replaced_props["rgbw_profile"] == "rgbw", "probe result cached"

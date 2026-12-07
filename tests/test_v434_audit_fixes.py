@@ -257,7 +257,7 @@ def test_mismatch_records_where_it_was_seen_and_clearing_forgets_it(plugin_mod, 
     assert p._identity_bad == {} and p._identity_bad_ip == {}
 
 
-def test_poll_gate_mismatch_then_relocation_lets_commands_resume(plugin_mod, logged):
+def test_poll_gate_mismatch_then_relocation_lets_commands_resume(plugin_mod, logged, monkeypatch):
     """End to end on the shipped identity code: the poll finds the wrong box,
     commands are refused; mDNS then finds the device elsewhere, the gate moves
     it, and commands go to the new address."""
@@ -270,6 +270,7 @@ def test_poll_gate_mismatch_then_relocation_lets_commands_resume(plugin_mod, log
     def _store(props):
         dev.pluginProps = dict(props)
     dev.replacePluginPropsOnServer = _store
+    _devices(monkeypatch, plugin_mod, dev)
 
     assert p._target_ip(dev) is None
     assert p._command_ip(dev, "on") is None

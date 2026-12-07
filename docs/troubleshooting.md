@@ -98,12 +98,17 @@ The sensor was asleep when the plugin tried to set it up. Press the sensor's but
 - If the log says an earlier counter reset was a glitch and the baselines are restored, the plugin has already put it right.
 - A plug that was away over midnight starts its new day when it next answers.
 - If the Event Log says the energy file could not be read, the figures count afresh from that start, and the old file is kept beside the new one, so nothing is thrown away.
+- If the Event Log says the energy file could not be opened, it is left exactly where it was and nothing is saved over it. Put its permissions right and restart the plugin, and the figures carry on from where they were.
 
 The [Energy tracking](energy.md) page explains how the figures are worked out.
 
 ## The log says "The live connection needs the websockets package"
 
 Indigo has not finished installing the extra the live connection uses. The plugin keeps checking your Shellys meanwhile. Restart the plugin with **Plugins → Shelly Direct → Reload** once Indigo has finished.
+
+## The log says "The live connection needs version 15.0 or newer of the websockets Python package"
+
+Python found an older copy of the extra the live connection uses, and the connection would not work with it, so the plugin checks your Shellys instead. Indigo installs the extra only once, so a new version of the plugin does not replace an older copy by itself. The warning names the folder the old copy is in. If that is the plugin's own **Contents/Packages** folder, delete the file in it whose name ends `-pip-install-log-success.txt` and restart the plugin, and Indigo installs the newer version. If it is somewhere else, update websockets there.
 
 ## Still stuck?
 

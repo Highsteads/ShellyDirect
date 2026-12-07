@@ -7,6 +7,16 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.12 — 7 December 2026
+
+The live connection recovers faster and more calmly. After a connection that had been up for a minute or more drops, the plugin reconnects in about five seconds, where the wait used to keep growing from one drop to the next. A Shelly that keeps dropping is still backed off, up to two minutes. Each wait is shortened by a random amount, so after a Wi-Fi outage your Shellys do not all reconnect in the same second. When a connection drops, its device is polled on the next round, and readings held from the old connection are thrown away. A reading is now at most about two and a half minutes old in the worst case.
+
+The live connection needs websockets 15.0 or newer. If an older copy is found at start, the plugin says so once, tells you how to refresh it and polls meanwhile. It installs nothing by itself.
+
+Device settings are saved more carefully. Every write the plugin makes to a device's stored settings now fetches the device fresh, changes only its own keys and writes nothing when nothing changed, so two writes close together cannot undo each other and a device is not restarted for no reason. A device that has been stopped, disabled or deleted is no longer written to by a poll that was already under way.
+
+Energy, from the 4.5.9 audit. A clock set days ahead no longer freezes the day and month figures: the plugin warns once and counts from today. A disabled device is not set to 0 at midnight. An energy file that cannot be opened is left where it is, and only a file that opens but makes no sense is set aside. A new device's first 0 keeps the date it arrived on.
+
 ## 4.5.11 — 7 December 2026
 
 The plugin's listener copes with whatever is sent to its port. A connection that sends nothing is dropped after ten seconds, where it used to hold a thread for ever. A request that makes no sense gets a plain refusal, and the Event Log has at most one warning an hour about it, never an Error with a traceback. A reading that is not a real number is ignored, and a battery level is held between 0 and 100.

@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.5.11 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.5.12 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -55,6 +55,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.5.12** — After a live connection drops, the plugin reconnects in about five seconds and polls the device on the next round, and your Shellys no longer all reconnect in the same second after a Wi-Fi outage. Device settings are written only when something changed, so a device is not restarted for no reason. A clock set days ahead no longer freezes the energy figures.
 
 **v4.5.11** — The listener drops a silent connection after ten seconds and answers nonsense with a plain refusal. If its port is in use at start the plugin retries by itself and sets up the webhooks when the port is free. Webhooks follow a changed Indigo address a moment after Save. A blind gets a webhook for each of opening, closing and stopping. **Dim By** on a light that is off does nothing.
 

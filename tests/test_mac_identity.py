@@ -231,10 +231,11 @@ def test_mismatch_warns_once_not_every_poll(plugin_mod, logged):
     assert len([m for lvl, m in logged if lvl == "WARNING"]) == 1
 
 
-def test_mismatch_then_found_elsewhere_self_heals(plugin_mod, logged):
+def test_mismatch_then_found_elsewhere_self_heals(plugin_mod, logged, monkeypatch):
     p = make_plugin(plugin_mod, macs_at={"192.168.1.218": "AABBCC000011",
                                          "192.168.1.219": "AABBCC000002"})
     dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218")
+    monkeypatch.setattr(plugin_mod.indigo.devices, "iter", lambda *a, **k: [dev])
     p._mdns_note("AABBCC000002", "192.168.1.219")
     assert p._target_ip(dev) == "192.168.1.219"
     assert dev.pluginProps["ip_address"] == "192.168.1.219"     # stored props updated
@@ -255,9 +256,10 @@ def test_relocation_confirms_before_rewriting_props(plugin_mod, logged):
     assert dev.prop_writes == []
 
 
-def test_device_with_no_stored_mac_keeps_working_and_learns(plugin_mod, logged):
+def test_device_with_no_stored_mac_keeps_working_and_learns(plugin_mod, logged, monkeypatch):
     p   = make_plugin(plugin_mod, macs_at={"192.168.1.50": "AABBCC000014"})
     dev = FakeDev(ip="192.168.1.50")
+    monkeypatch.setattr(plugin_mod.indigo.devices, "iter", lambda *a, **k: [dev])
     assert dev.pluginProps.get("mac_address") is None
     assert p._target_ip(dev) == "192.168.1.50"                  # still polled
     assert dev.pluginProps["mac_address"] == "AABBCC000014"     # learned

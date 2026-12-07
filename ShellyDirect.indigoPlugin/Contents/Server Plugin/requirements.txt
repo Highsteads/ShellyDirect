@@ -10,5 +10,8 @@
 zeroconf>=0.130.0
 
 # websockets: the live connection to each Shelly (v4.0.0). The plugin still
-# runs without it, polling as before, and says so once in the log.
-websockets>=13.0
+# runs without it, polling as before, and says so once in the log. 15.0 or
+# newer: the connection passes `proxy=` and relies on the client's own
+# keepalive, both new in 15.0. An older copy found at start is named in one
+# warning, and the plugin polls.
+websockets>=15.0

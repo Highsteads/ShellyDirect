@@ -97,6 +97,8 @@ If the Mac sleeps, or the plugin is held up for a couple of minutes or more, not
 
 A check that fails for a reason other than the network, such as an error answer from the Shelly, gives one warning in the Event Log, and one line when the Shelly answers normally again, however long it lasts.
 
+If a Shelly with a live connection disappears, a plug pulled out of the wall say, the connection notices within 40 seconds and the plugin checks the Shelly on its next round, at most ten seconds later. After three missed checks, about 30 seconds apart, **Device Online** turns false. So in the worst case a reading can be about two and a half minutes old before the device shows as offline. The readings themselves are kept, not cleared, so anything that acts on them should check **Device Online** (`deviceOnline`) as well.
+
 Tick **Suppress Offline Alerts** on a plug that is switched off at the wall between uses, such as one on a washing machine, and it goes offline without a log line or a trigger.
 
 ## A reading that is not in the reply

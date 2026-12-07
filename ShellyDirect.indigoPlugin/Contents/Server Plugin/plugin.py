@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11)
-# Date:        07-12-2026 22:15
-# Version:     4.5.11
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12)
+# Date:        07-12-2026 22:36
+# Version:     4.5.12
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import socket
 import socketserver
@@ -133,6 +134,19 @@ def _days_between(from_str, to_str):
     except (ValueError, TypeError):
         return None
     return (d1 - d0).days
+
+
+def _too_far_ahead(stored, today_str):
+    """True when a stored energy date ("YYYY-MM-DD", or "YYYY-MM" for a month,
+    read as its first day) is more than one day after today. One day ahead is
+    the Mac's clock stepping back across midnight, and still counts as today.
+    Further ahead, the date was written while the clock read wrong, and it is
+    not trusted. An unusable date is not "ahead"."""
+    stored = str(stored or "")
+    if len(stored) == 7:
+        stored += "-01"
+    days = _days_between(today_str, stored)
+    return days is not None and days > 1
 
 
 def energy_state_list(today_kwh, month_kwh):
@@ -1381,7 +1395,21 @@ LINK_POLL_INTERVAL    = 300    # backstop poll while the link is live
 LINK_APPLY_INTERVAL   = 30     # pushed power readings are written at most this often --
                                # the old poll pace, so SQL Logger gets no more rows than before
 LINK_BACKOFF          = (5, 120)
+# A session that was live this long was a working link, so the wait after it
+# drops starts again from LINK_BACKOFF[0]. A shorter one (a Shelly that accepts
+# and drops at once) keeps doubling. One keepalive round: the link has answered
+# a GetStatus of its own asking by then.
+LINK_STEADY_SECS      = 60
+# Each wait is cut by up to this fraction at random, so links that dropped
+# together (a Wi-Fi outage) do not all reconnect in the same second. Only ever
+# shorter, so LINK_BACKOFF[1] stays the longest wait.
+LINK_JITTER           = 0.2
 LINK_SRC              = "indigo-shellydirect"
+# The oldest websockets the live link works with: _session passes `proxy=` and
+# relies on the client's own keepalive ping, both from 15.0. requirements.txt
+# asks for the same. An older copy already on the path is not replaced by
+# Indigo (it installs requirements.txt only once), so the plugin says so.
+WEBSOCKETS_MIN        = (15, 0)
 # One switch change can reach _apply_relay_status from the live link and from
 # a poll that read the device a moment earlier. A second report of the same
 # change inside this window, with no Indigo command in between, is the same
@@ -1472,6 +1500,33 @@ def merge_status(cached, delta):
     return out
 
 
+def version_tuple(text):
+    """(major, minor) from a version string such as "15.0.1" or "17.1", or
+    None when it does not start with two numbers."""
+    m = re.match(r"\s*(\d+)\.(\d+)", str(text or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def link_wait(backoff):
+    """The wait before the next connection attempt: `backoff` less up to
+    LINK_JITTER of it, at random."""
+    return backoff * (1.0 - LINK_JITTER * random.random())
+
+
+def _dev_stopped(obj, dev_id):
+    """True when the device was stopped or deleted and not started since: a
+    poll or start thread already under way for it must then write no state
+    and put back no record that stopping dropped. A plain set read."""
+    stopped = getattr(obj, "_stopped_ids", None)
+    return stopped is not None and dev_id in stopped
+
+
+def _note_polled(obj, dev_id):
+    """Stamp a finished poll, unless the device was stopped meanwhile."""
+    if not _dev_stopped(obj, dev_id):
+        obj.last_polled[dev_id] = time.time()
+
+
 def _is_stopping(obj):
     """True once the plugin has begun to stop (v4.3.5). Indigo stops the
     concurrent thread BEFORE shutdown() and, on a whole-server stop, may already
@@ -1487,14 +1542,15 @@ class ShellyLink:
     """
 
     def __init__(self, plugin, ip, secure=False, connect=None):
-        self.plugin     = plugin
-        self.ip         = ip
-        self.secure     = secure
-        self.connected  = False
-        self.last_msg   = 0.0
-        self.stop_event = threading.Event()
-        self._connect   = connect
-        self.thread     = threading.Thread(target=self._run, daemon=True,
+        self.plugin       = plugin
+        self.ip           = ip
+        self.secure       = secure
+        self.connected    = False
+        self.connected_at = 0.0   # when the current session was first accepted
+        self.last_msg     = 0.0
+        self.stop_event   = threading.Event()
+        self._connect     = connect
+        self.thread       = threading.Thread(target=self._run, daemon=True,
                                            name=f"shelly-link-{ip}")
 
     def start(self):
@@ -1519,18 +1575,26 @@ class ShellyLink:
         return connect
 
     def _run(self):
+        """Reconnect until stopped. The wait doubles after each failed or
+        short session, up to LINK_BACKOFF[1], and starts again from
+        LINK_BACKOFF[0] after a session that was live for LINK_STEADY_SECS:
+        a _session only ever returns or raises when the link has ended, so
+        the time it was live is what tells a working link from a flapping one."""
         backoff = LINK_BACKOFF[0]
         while not self.stop_event.is_set():
+            self.connected_at = 0.0
             try:
                 self._session()
-                backoff = LINK_BACKOFF[0]
             except Exception as exc:
                 self.plugin.logger.debug(f"live link {self.ip}: {type(exc).__name__}: {exc}")
             was = self.connected
+            lasted = (time.time() - self.connected_at) if was and self.connected_at else 0.0
             self.connected = False
             if was:
                 self.plugin._link_down(self.ip)
-            if self.stop_event.wait(backoff):
+            if lasted >= LINK_STEADY_SECS:
+                backoff = LINK_BACKOFF[0]
+            if self.stop_event.wait(link_wait(backoff)):
                 break
             backoff = min(backoff * 2, LINK_BACKOFF[1])
 
@@ -1583,7 +1647,8 @@ class ShellyLink:
                     continue
                 self.last_msg = time.time()
                 if not self.connected:
-                    self.connected = True
+                    self.connected    = True
+                    self.connected_at = self.last_msg
                     self.plugin._link_up(self.ip)
 
 
@@ -2278,6 +2343,7 @@ class Plugin(indigo.PluginBase):
         self._links            = {}   # {ip: ShellyLink}
         self._stopping         = False   # v4.3.5: True once Indigo starts stopping us
         self._unconfirmed      = set()   # v4.3.6: started, no successful read yet
+        self._stopped_ids      = set()   # stopped or deleted, not started since
         self._links_checked    = 0.0
         self._live_lock        = threading.Lock()   # v4.5.0: one liveConnection write at a time
         self._link_status      = {}   # {dev_id: merged component status}
@@ -2331,6 +2397,10 @@ class Plugin(indigo.PluginBase):
     def startup(self):
         self._start_webhook_server()
         self._start_mdns()
+        try:
+            self._check_websockets_version()
+        except Exception as exc:
+            self.logger.debug(f"websockets version not checked: {exc}")
         try:
             self._prune_energy_data()
         except Exception as exc:
@@ -2434,6 +2504,9 @@ class Plugin(indigo.PluginBase):
 
     def deviceStartComm(self, dev):
         self.logger.debug(f"deviceStartComm: {dev.name} ({dev.deviceTypeId})")
+        stopped = getattr(self, "_stopped_ids", None)
+        if stopped is not None:
+            stopped.discard(dev.id)
         # v4.3.0: give a sensor the native state it reports through, first, so
         # the refresh below brings it into being.
         dev = self._sensor_display(dev)
@@ -2489,11 +2562,17 @@ class Plugin(indigo.PluginBase):
             self._blu_sensor_display(dev)
 
         def _start_net():
+            # Each step is skipped once the device has been stopped or deleted
+            # (a props save stops it again within moments of starting it).
             try:
                 # BLU devices are pure-event Bluetooth peripherals — no direct poll
                 if dev.deviceTypeId not in BLU_TYPES:
                     self._poll_device(dev)
+                if _dev_stopped(self, dev.id) or _is_stopping(self):
+                    return
                 self._configure_webhooks(dev)
+                if _dev_stopped(self, dev.id) or _is_stopping(self):
+                    return
                 if dev.deviceTypeId == "shellyRelay":
                     self._apply_switch_settings(dev)
             except Exception as exc:
@@ -2509,8 +2588,19 @@ class Plugin(indigo.PluginBase):
 
     def deviceStopComm(self, dev):
         self.logger.debug(f"deviceStopComm: {dev.name}")
+        # First, so a poll or start thread still in flight for it writes
+        # nothing more and puts back none of the records dropped below.
+        stopped = getattr(self, "_stopped_ids", None)
+        if stopped is not None:
+            stopped.add(dev.id)
         self.last_polled.pop(dev.id, None)
         self.last_seen.pop(dev.id, None)
+        # What the live link held for it is from this run (and, after an
+        # address change, from the Shelly at the old address).
+        try:
+            self._forget_link_status(dev.id)
+        except Exception:
+            pass
         unconfirmed = getattr(self, "_unconfirmed", None)
         if unconfirmed is not None:
             unconfirmed.discard(dev.id)
@@ -3320,10 +3410,7 @@ class Plugin(indigo.PluginBase):
             if old and self._old_shelly_still_seen(old, ip):
                 moved.append(dev.name)
                 continue
-            with self._props_lock:
-                props = dict(dev.pluginProps)
-                props["mac_address"] = found
-                dev.replacePluginPropsOnServer(props)
+            self._update_props(dev, {"mac_address": found})
             self._identity_cleared(dev)
             self._forget_link_status(dev.id)       # the old Shelly's, never the new one's
             self._restart_energy_count(dev)
@@ -5190,12 +5277,44 @@ class Plugin(indigo.PluginBase):
                 return "" if answered else None
         return ""
 
-    def _store_ip(self, dev, ip):
-        """Write a new address into the device props (replace, never merge)."""
+    def _update_props(self, dev, changes=None, drop=(), merge=None):
+        """Change only the given pluginProps keys, on the device as Indigo
+        holds it NOW, and write nothing when nothing changes.
+
+        Every props writer goes through here. A writer that copied the props
+        of a device object it fetched earlier (often before a network call)
+        and wrote the lot back could undo another writer's change made
+        meanwhile -- a learned ip_address or mac_address, a newly seen
+        dynamic field. `changes` sets keys, `drop` removes them, and `merge`
+        (a function of the fresh props) returns more keys to set, for a value
+        built from what is there now. The lock covers the fetch, the merge
+        and the write, never a network call. A write that changes nothing is
+        not made: Indigo counts any props write as a change. Returns True
+        when it wrote. Nothing once the plugin is stopping, nothing for a
+        device that no longer exists."""
+        dev_id = dev if isinstance(dev, int) else dev.id
+        if _is_stopping(self):
+            return False
         with self._props_lock:
-            new_props = dict(dev.pluginProps)
-            new_props["ip_address"] = ip
-            dev.replacePluginPropsOnServer(new_props)
+            try:
+                cur = indigo.devices[dev_id]
+            except KeyError:
+                return False
+            old = dict(cur.pluginProps)
+            new = dict(old)
+            if merge is not None:
+                new.update(merge(dict(old)))
+            new.update(changes or {})
+            for key in drop:
+                new.pop(key, None)
+            if new == old:
+                return False
+            cur.replacePluginPropsOnServer(new)
+            return True
+
+    def _store_ip(self, dev, ip):
+        """Write a new address into the device props."""
+        self._update_props(dev, {"ip_address": ip})
 
     def _flag_identity_bad(self, dev_id, ip, found_mac):
         """Record that a DIFFERENT Shelly answers at this device's address.
@@ -5414,10 +5533,7 @@ class Plugin(indigo.PluginBase):
         if holder:
             self._say_learn_refused(dev, mac, ip, holder)
             return ""
-        with self._props_lock:
-            new_props = dict(dev.pluginProps)
-            new_props["mac_address"] = mac
-            dev.replacePluginPropsOnServer(new_props)
+        self._update_props(dev, {"mac_address": mac})
         log(f"[{dev.name}] MAC {mac} recorded - this device is now identified by MAC")
         return mac
 
@@ -5613,10 +5729,11 @@ class Plugin(indigo.PluginBase):
                 leds = (cur.json() or {}).get("leds", {})
                 keep = {"mode": leds.get("mode", "switch"),
                         "colors": {"switch:0": (leds.get("colors") or {}).get("switch:0", {})}}
-                with self._props_lock:
-                    props = dict(dev.pluginProps)
-                    props["led_original"] = json.dumps(keep)
-                    dev.replacePluginPropsOnServer(props)
+                # Only if none was kept meanwhile: the first copy is the
+                # ring as the owner set it.
+                saved = json.dumps(keep)
+                self._update_props(dev, merge=lambda props: (
+                    {} if props.get("led_original") else {"led_original": saved}))
             rgb = PRICE_COLOURS[band]
             resp = self._led_set(ip, comp, {
                 "mode": "switch",
@@ -5637,10 +5754,7 @@ class Plugin(indigo.PluginBase):
             original = json.loads(dev.pluginProps.get("led_original") or "{}")
             if original:
                 self._led_set(ip, comp, original).raise_for_status()
-            with self._props_lock:
-                props = dict(dev.pluginProps)
-                props.pop("led_original", None)
-                dev.replacePluginPropsOnServer(props)
+            self._update_props(dev, drop=("led_original",))
             self._led_applied.pop(dev.id, None)
             self._log_activity(f"[{dev.name}] LED ring put back as it was")
         except Exception as exc:
@@ -5673,10 +5787,7 @@ class Plugin(indigo.PluginBase):
                 elif not any(c in comps for c in LED_UI_COMPONENTS):
                     no_ring.append(dev.name)
                     continue
-            with self._props_lock:
-                props = dict(dev.pluginProps)
-                props["price_light"] = on
-                dev.replacePluginPropsOnServer(props)
+            self._update_props(dev, {"price_light": on})
             changed.append(dev.name)
         if on:
             msg = (f"The LED ring now shows the electricity price on "
@@ -6129,10 +6240,7 @@ class Plugin(indigo.PluginBase):
             return
         hold = as_bool(action.props.get("hold"), True)
         if as_bool(dev.pluginProps.get("hold_firmware"), False) != hold:
-            with self._props_lock:
-                props = dict(dev.pluginProps)
-                props["hold_firmware"] = hold
-                dev.replacePluginPropsOnServer(props)
+            self._update_props(dev, {"hold_firmware": hold})
         log(f"[{dev.name}] firmware is {'held: Update Firmware will leave it alone' if hold else 'no longer held'}")
 
     def menuUpdateFirmwareAll(self, values_dict=None, type_id=""):
@@ -6177,10 +6285,8 @@ class Plugin(indigo.PluginBase):
         props = dict(dev.pluginProps)
         if all(as_bool(props.get(k), not v) == v for k, v in wanted.items()):
             return dev
-        props.update(wanted)
         try:
-            with self._props_lock:
-                dev.replacePluginPropsOnServer(props)
+            self._update_props(dev, wanted)
             dev = indigo.devices[dev.id]
         except Exception as exc:
             self.logger.debug(f"[{dev.name}] could not set its display state: {exc}")
@@ -6194,10 +6300,8 @@ class Plugin(indigo.PluginBase):
         if (as_bool(props.get("SupportsOnState"), False) == onoff
                 and as_bool(props.get("SupportsSensorValue"), True) == (not onoff)):
             return
-        props["SupportsOnState"]     = onoff
-        props["SupportsSensorValue"] = not onoff
-        with self._props_lock:
-            dev.replacePluginPropsOnServer(props)
+        self._update_props(dev, {"SupportsOnState":     onoff,
+                                 "SupportsSensorValue": not onoff})
         try:
             indigo.devices[dev.id].stateListOrDisplayStateIdChanged()
         except Exception:
@@ -6274,7 +6378,7 @@ class Plugin(indigo.PluginBase):
         except Exception as exc:
             self._poll_failed(dev, f"gateway {ip}: {exc}")
             return
-        self.last_polled[dev.id] = time.time()
+        _note_polled(self, dev.id)
         status, readings = self._blu_sensor_readings(comps, bthome_id)
         if status is None:
             # Warned once, then quiet until it changes or clears (poll_error).
@@ -6401,11 +6505,43 @@ class Plugin(indigo.PluginBase):
         handshake, which is not implemented; those installs keep polling)."""
         if not self.live_connection or self.shelly_user:
             return False
+        if getattr(self, "_websockets_too_old", None):
+            return False       # said once at start; every connect would fail
         try:
             import websockets.sync.client  # noqa: F401
             return True
         except ImportError:
             return False
+
+    def _check_websockets_version(self):
+        """At start: when the websockets Python finds is older than the live
+        link needs, say so once, plainly, and keep polling. Nothing is
+        installed, upgraded or deleted. Returns the version found when it is
+        too old, else None (not installed, unreadable, new enough, or the live
+        connection is not in use)."""
+        self._websockets_too_old = None
+        if not self.live_connection or self.shelly_user:
+            return None
+        try:
+            import websockets
+        except ImportError:
+            return None        # _manage_links says it is missing
+        found = str(getattr(websockets, "__version__", "") or "")
+        ver = version_tuple(found)
+        if ver is None or ver >= WEBSOCKETS_MIN:
+            return None
+        self._websockets_too_old = found
+        need = ".".join(str(n) for n in WEBSOCKETS_MIN)
+        where = os.path.dirname(os.path.dirname(getattr(websockets, "__file__", "") or ""))
+        found_in = f" in {where}" if where else ""
+        log(f"The live connection needs version {need} or newer of the websockets "
+            f"Python package, but Python found version {found}{found_in}. Devices are "
+            "polled instead, as they were before the live connection. To fix it, "
+            "delete the file ending '-pip-install-log-success.txt' in the plugin's "
+            "Contents/Packages folder and restart the plugin, so Indigo installs the "
+            "newer version. If the old copy is not in that folder, update websockets "
+            "where it is.", level="WARNING")
+        return found
 
     def _link_devices(self, ip):
         """This plugin's enabled mains devices at one address (channels share it)."""
@@ -6426,7 +6562,9 @@ class Plugin(indigo.PluginBase):
                     ip = dev.pluginProps.get("ip_address", "").strip()
                     if ip:
                         wanted.add(ip)
-        elif self.live_connection and not self.shelly_user and not self._link_warned_import():
+        elif (self.live_connection and not self.shelly_user
+              and not getattr(self, "_websockets_too_old", None)
+              and not self._link_warned_import()):
             log("The live connection needs the websockets package, which is not "
                 "installed yet. Devices are polled meanwhile; restart the plugin once "
                 "Indigo has installed requirements.txt.", level="WARNING")
@@ -6453,20 +6591,26 @@ class Plugin(indigo.PluginBase):
     def _link_down(self, ip):
         """Polling resumes its normal pace on its own: _link_live_for says no.
         The status the link held for its devices is dropped: it is from before
-        the drop, and the next link starts from its own full status."""
+        the drop, and the next link starts from its own full status. Its
+        devices are polled on the next tick rather than when their interval
+        comes round: while the link was live the last poll can be up to
+        LINK_POLL_INTERVAL old, and the readings shown came from the link."""
         self.logger.debug(f"live link to {ip} dropped, polling at the normal pace")
         if _is_stopping(self):
             return
         try:
+            polled = getattr(self, "last_polled", None)
             for dev in self._link_devices(ip):
                 self._forget_link_status(dev.id)
+                if polled is not None and dev.id in polled:
+                    polled[dev.id] = 0      # poll on the next tick
         except Exception as exc:
             self.logger.debug(f"live link {ip}: held status not dropped: {exc}")
 
     def _forget_link_status(self, dev_id):
-        """Drop the status the live link holds for a device, and any delta
-        waiting to be applied from it."""
-        for name in ("_link_status", "_link_dirty"):
+        """Drop the status the live link holds for a device, any delta
+        waiting to be applied from it, and when it last wrote one."""
+        for name in ("_link_status", "_link_dirty", "_link_applied"):
             held = getattr(self, name, None)
             if held is not None:
                 held.pop(dev_id, None)
@@ -6729,7 +6873,7 @@ class Plugin(indigo.PluginBase):
                 self.logger.debug(f"[{dev.name}] pushed update not applied: {exc}")
 
     def _poll_device(self, dev):
-        if _is_stopping(self):
+        if _is_stopping(self) or _dev_stopped(self, dev.id):
             return
         dispatch = {
             "shellyRelay":  self._poll_relay,
@@ -6759,7 +6903,7 @@ class Plugin(indigo.PluginBase):
             resp.raise_for_status()
             data = resp.json()
             self._apply_relay_status(dev, data, ip=ip if addon_temp else None)
-            self.last_polled[dev.id] = time.time()
+            _note_polled(self, dev.id)
             self._poll_inputs(dev, ip)          # v4.4.0, Gen 4 only, never raises
 
         except requests.exceptions.ConnectionError:
@@ -6773,7 +6917,10 @@ class Plugin(indigo.PluginBase):
         """Write one switch component's status into the device -- from a poll
         or from the live connection (v4.0.0). `ip` is given only when the
         add-on temperature probe should be read as well. `polled` is False for
-        the live link: only a poll that answered clears a poll error."""
+        the live link: only a poll that answered clears a poll error.
+        Nothing is written for a device stopped or deleted meanwhile."""
+        if _dev_stopped(self, dev.id):
+            return
         has_pm   = dev.pluginProps.get("has_pm", True)
         kv       = []
         mirror   = {}
@@ -6979,6 +7126,8 @@ class Plugin(indigo.PluginBase):
         """After a good poll: write the Gen 4 input states. Never raises and
         never touches the device's online verdict."""
         if dev.deviceTypeId not in INPUT_TRACK_TYPES or getattr(self, "_gen_cache", None) is None:
+            return
+        if _dev_stopped(self, dev.id):
             return
         try:
             if self._device_gen(ip, mac=dev.pluginProps.get("mac_address", "")) != 4:
@@ -7187,6 +7336,8 @@ class Plugin(indigo.PluginBase):
                     kv.append({"key": f"voltage{i}", "value": v, "uiValue": f"{v:.3f} V"})
                     mirror[f"v{i}"] = f"{v:.3f}"
 
+            if _dev_stopped(self, dev.id):
+                return                  # stopped or deleted while it was read
             if kv:
                 dev.updateStatesOnServer(kv)
             self._mirror_states(dev, mirror)
@@ -7195,7 +7346,7 @@ class Plugin(indigo.PluginBase):
                 extra_handled={"input0", "input1", "voltage0", "voltage1"},
             )
             self._mark_online(dev)
-            self.last_polled[dev.id] = time.time()
+            _note_polled(self, dev.id)
 
         except requests.exceptions.ConnectionError:
             self._poll_failed(dev, f"no route to {ip}")
@@ -7255,6 +7406,8 @@ class Plugin(indigo.PluginBase):
                 kv.append({"key": "tiltTargetPosition", "value": tgt_tilt,
                            "uiValue": f"{tgt_tilt}%"})
 
+            if _dev_stopped(self, dev.id):
+                return                  # stopped or deleted while it was read
             if kv:
                 dev.updateStatesOnServer(kv)
             cover_mirror = {}
@@ -7268,7 +7421,7 @@ class Plugin(indigo.PluginBase):
                 extra_handled={"obstructed", "slat_pos"},
             )
             self._mark_online(dev)
-            self.last_polled[dev.id] = time.time()
+            _note_polled(self, dev.id)
             self.logger.debug(f'[{dev.name}] cover: state={state} pos={cur_pos}%')
 
         except requests.exceptions.ConnectionError:
@@ -7310,12 +7463,14 @@ class Plugin(indigo.PluginBase):
                                "uiValue": f"{watts:.1f} W"})
                     mirror["watts"] = f"{watts:.1f}"
 
+            if _dev_stopped(self, dev.id):
+                return                  # stopped or deleted while it was read
             if kv:
                 dev.updateStatesOnServer(kv)
             self._mirror_states(dev, mirror)
             self._capture_unhandled_fields(dev, data)
             self._mark_online(dev)
-            self.last_polled[dev.id] = time.time()
+            _note_polled(self, dev.id)
             self._poll_inputs(dev, ip)          # v4.4.0, Gen 4 only, never raises
 
         except requests.exceptions.ConnectionError:
@@ -7352,11 +7507,13 @@ class Plugin(indigo.PluginBase):
                 kv.append({"key": key, "value": val})
                 mirror[f"input{i}"] = str(val)
 
+            if _dev_stopped(self, dev.id):
+                return                  # stopped or deleted while it was read
             if kv:
                 dev.updateStatesOnServer(kv)
             self._mirror_states(dev, mirror)
             self._mark_online(dev)
-            self.last_polled[dev.id] = time.time()
+            _note_polled(self, dev.id)
 
         except requests.exceptions.ConnectionError:
             self._poll_failed(dev, f"no route to {ip}")
@@ -7457,6 +7614,8 @@ class Plugin(indigo.PluginBase):
             else:
                 self.logger.debug(f'[{dev.name}] no EMData/EM1Data total this poll — energy preserved')
 
+            if _dev_stopped(self, dev.id):
+                return                  # stopped or deleted while it was read
             if kv:
                 dev.updateStatesOnServer(kv)
             if mirror:
@@ -7470,7 +7629,7 @@ class Plugin(indigo.PluginBase):
                                    "c_total_act_energy"},
                 )
             self._mark_online(dev)
-            self.last_polled[dev.id] = time.time()
+            _note_polled(self, dev.id)
 
         except requests.exceptions.ConnectionError:
             self._poll_failed(dev, f"no route to {ip}")
@@ -7522,11 +7681,13 @@ class Plugin(indigo.PluginBase):
             if watts is not None:
                 kv.append({"key": "powerWatts", "value": watts,
                            "uiValue": f"{watts:.1f} W"})
+            if _dev_stopped(self, dev.id):
+                return                  # stopped or deleted while it was read
             dev.updateStatesOnServer(kv)
             self._mirror_states(dev, mirror)
             self._capture_unhandled_fields(dev, data)
             self._mark_online(dev)
-            self.last_polled[dev.id] = time.time()
+            _note_polled(self, dev.id)
 
         except requests.exceptions.ConnectionError:
             self._poll_failed(dev, f"no route to {ip}")
@@ -7562,10 +7723,7 @@ class Plugin(indigo.PluginBase):
         except Exception:
             return "light"       # probe failed — don't persist a guess
         try:
-            with self._props_lock:   # the same RMW guard as every other props write
-                props = dict(dev.pluginProps)
-                props["rgbw_profile"] = prof
-                dev.replacePluginPropsOnServer(props)
+            self._update_props(dev, {"rgbw_profile": prof})
         except Exception:
             pass
         return prof
@@ -7910,7 +8068,12 @@ class Plugin(indigo.PluginBase):
         """`polled` is False when the live link heard the device: that says
         nothing about a poll error, which only a poll that answered clears
         (a device whose poll fails while its link delivers would otherwise
-        warn and say "answering normally again" on every poll)."""
+        warn and say "answering normally again" on every poll).
+
+        Nothing at all for a device stopped or deleted while it was being
+        read: its records were dropped and must not come back."""
+        if _dev_stopped(self, dev.id):
+            return
         was_failing = self.fail_count.get(dev.id, 0) > 0
         self.last_seen[dev.id]  = time.time()
         self.fail_count[dev.id] = 0          # reset consecutive failure counter
@@ -7994,7 +8157,7 @@ class Plugin(indigo.PluginBase):
         nested numeric/string fields inside dicts (e.g. wifi.rssi) are flattened
         into camelCase keys (wifiRssi).
         """
-        if not isinstance(raw_data, dict):
+        if not isinstance(raw_data, dict) or _dev_stopped(self, dev.id):
             return
         handled = set(_RPC_HANDLED_KEYS)
         if extra_handled:
@@ -8041,19 +8204,31 @@ class Plugin(indigo.PluginBase):
                 new_keys.append(state_key)
 
         if new_keys:
+            added = {k: seen[k] for k in new_keys}
+
+            def _with_new(props):
+                # Built from the keys recorded NOW, so a capture on another
+                # thread since this one read the props is kept, not undone.
+                now_seen = parse_seen_keys(props.get("seenDynamicKeys", ""),
+                                           self._is_valid_state_id)
+                for k, code in added.items():
+                    now_seen.setdefault(k, code)
+                return {"seenDynamicKeys": format_seen_keys(now_seen)}
+
+            def _without_new(props):
+                now_seen = parse_seen_keys(props.get("seenDynamicKeys", ""),
+                                           self._is_valid_state_id)
+                for k in added:
+                    now_seen.pop(k, None)
+                return {"seenDynamicKeys": format_seen_keys(now_seen)}
             try:
-                with self._props_lock:   # atomic RMW vs the MAC backfill (v3.14)
-                    new_props = dict(dev.pluginProps)
-                    new_props["seenDynamicKeys"] = format_seen_keys(seen)
-                    dev.replacePluginPropsOnServer(new_props)
+                self._update_props(dev, merge=_with_new)
                 indigo.devices[dev.id].stateListOrDisplayStateIdChanged()
                 log(f'[{dev.name}] imported {len(new_keys)} new field(s): {new_keys}')
             except Exception as e:
                 log(f'[{dev.name}] dynamic-state refresh failed; rolling back. err={e}; new_keys={new_keys}', level="ERROR")
                 try:
-                    rollback = dict(dev.pluginProps)
-                    rollback["seenDynamicKeys"] = seen_csv
-                    dev.replacePluginPropsOnServer(rollback)
+                    self._update_props(dev, merge=_without_new)
                 except Exception:
                     pass
                 return
@@ -8115,9 +8290,11 @@ class Plugin(indigo.PluginBase):
         a persistently-dead device no longer adds its full timeout to every
         tick of the single poll thread. _mark_online resets the counter, so a
         recovered device returns to normal cadence immediately."""
+        if _dev_stopped(self, dev.id):
+            return                  # stopped or deleted while it was asked
         count = self.fail_count.get(dev.id, 0) + 1
         self.fail_count[dev.id] = count
-        self.last_polled[dev.id] = time.time()
+        _note_polled(self, dev.id)
         # v4.3.6: a device that has not answered once since it started is
         # offline on its FIRST failure -- its readings are from before the
         # restart and must not keep looking live for three more polls. The
@@ -8131,6 +8308,8 @@ class Plugin(indigo.PluginBase):
             self._try_relocate(dev)
 
     def _mark_offline(self, dev, reason=""):
+        if _dev_stopped(self, dev.id):
+            return
         if dev.states.get("deviceOnline", True):
             dev.updateStateOnServer("deviceOnline", False)
             if not dev.pluginProps.get("suppress_offline_alerts", False):
@@ -8268,7 +8447,17 @@ class Plugin(indigo.PluginBase):
                 if isinstance(meta, dict) and meta.get("last_date"):
                     self.last_date = meta["last_date"]
                 self.logger.debug(f"Energy data loaded ({len(self.energy_data)} device(s))")
+        except OSError as exc:
+            # It could not be opened or read: nothing says its contents are
+            # bad, so it is left where it is (moving it aside would make the
+            # owner rename it back), and nothing is saved over it this run.
+            self.energy_data = {}
+            self._energy_save_blocked = True
+            log(f"The energy file could not be opened ({exc}). It is left as it is, "
+                f"and energy figures will not be saved until the plugin is restarted.",
+                level="ERROR")
         except Exception as exc:
+            # It was read but is not an energy file (a parse or shape fault).
             self.energy_data = {}
             self._keep_unreadable_energy_file(path, exc)
 
@@ -8282,6 +8471,11 @@ class Plugin(indigo.PluginBase):
             log(f"The energy file could not be read ({exc}). Energy figures will "
                 f"not be saved until the plugin is restarted.", level="ERROR")
             return
+        try:
+            # The new file takes the old one's permissions (0600 stays 0600).
+            self._energy_file_mode = stat.S_IMODE(os.stat(path).st_mode)
+        except OSError:
+            pass
         try:
             aside = _corrupt_copy_path(path, str(_today()))
             os.replace(path, aside)
@@ -8320,17 +8514,40 @@ class Plugin(indigo.PluginBase):
             log(f"Energy history: removed {len(orphans)} entries for deleted devices")
         return orphans
 
+    # Every record kept per device id, dropped when the device is deleted.
+    _DEVICE_DICTS = ("last_polled", "last_detail", "last_seen", "fail_count",
+                     "power_alert_active", "webhook_repair_fails", "_mac_verified",
+                     "_identity_bad", "_identity_bad_ip", "_relocate_attempt",
+                     "_webhook_setup_fails", "_confirm_attempt", "_return_checked",
+                     "_link_wrong", "_started_ip", "_configure_locks",
+                     "_switch_changed", "_poll_problem", "_led_applied",
+                     "_link_status", "_link_dirty", "_link_applied")
+    _DEVICE_SETS  = ("_webhook_bad", "_restarted", "_unconfirmed")
+    # Sets of tuples whose first item is the device id.
+    _DEVICE_KEYED = ("_identity_warned", "_learn_refused", "_foreign_warned",
+                     "_switch_setting_warned")
+
     def _forget_device_records(self, dev_id):
-        """Drop the per-device identity and link records of a deleted device."""
-        for name in ("_link_wrong", "_return_checked", "_started_ip",
-                     "_link_status", "_link_dirty", "_link_applied"):
+        """Drop every per-device record of a deleted device."""
+        for name in self._DEVICE_DICTS:
             held = getattr(self, name, None)
             if isinstance(held, dict):
                 held.pop(dev_id, None)
-        refused = getattr(self, "_learn_refused", None)
-        if isinstance(refused, set):
-            for key in [k for k in refused if k[0] == dev_id]:
-                refused.discard(key)
+        for name in self._DEVICE_SETS:
+            held = getattr(self, name, None)
+            if isinstance(held, set):
+                held.discard(dev_id)
+        for name in self._DEVICE_KEYED:
+            held = getattr(self, name, None)
+            if isinstance(held, set):
+                for key in [k for k in held
+                            if isinstance(k, tuple) and k and k[0] == dev_id]:
+                    held.discard(key)
+        lock = getattr(self, "_relay_change_lock", None)
+        changes = getattr(self, "_relay_changes", None)
+        if lock is not None and isinstance(changes, dict):
+            with lock:
+                changes.pop(dev_id, None)
 
     def _forget_energy(self, dev_id):
         """Drop one device's energy baselines and history, and save.
@@ -8347,6 +8564,9 @@ class Plugin(indigo.PluginBase):
 
     def deviceDeleted(self, dev):
         super().deviceDeleted(dev)
+        stopped = getattr(self, "_stopped_ids", None)
+        if stopped is not None:
+            stopped.add(dev.id)        # an in-flight poll writes nothing for it
         self._forget_device_records(dev.id)
         try:
             if dev.pluginId == self.pluginId and self._forget_energy(dev.id):
@@ -8380,7 +8600,9 @@ class Plugin(indigo.PluginBase):
                 try:
                     mode = stat.S_IMODE(os.stat(path).st_mode)
                 except FileNotFoundError:
-                    mode = 0o644
+                    mode = getattr(self, "_energy_file_mode", None)
+                    if mode is None:
+                        mode = 0o644
                 fd, tmp = tempfile.mkstemp(prefix=".energy_data.", suffix=".tmp",
                                            dir=os.path.dirname(path) or ".")
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -8467,9 +8689,15 @@ class Plugin(indigo.PluginBase):
             have_baseline = "day_baseline_wh" in entry
             # Dates compare as ISO strings. A stored day LATER than today means
             # the clock stepped back: it still counts as today, so nothing rolls
-            # over and nothing is banked twice when the clock comes right.
-            day_current   = str(entry.get("day_date") or "") >= today_str
+            # over and nothing is banked twice when the clock comes right. More
+            # than a day later, it was written while the clock read wrong: it is
+            # not today, and the day rolls over below without banking anything.
+            day_date_s    = str(entry.get("day_date") or "")
+            day_ahead     = _too_far_ahead(day_date_s, today_str)
+            day_current   = day_date_s >= today_str and not day_ahead
             figures_day   = str(entry.get("last_kwh_date") or "")
+            if _too_far_ahead(figures_day, today_str):
+                figures_day = ""          # figures from a wrong date are no day's
 
             # A reading a little BELOW the last one this day is an older status
             # applied late (the poll thread and the link thread each apply what
@@ -8502,8 +8730,9 @@ class Plugin(indigo.PluginBase):
                         day_ok   = figures_day >= today_str
                         month_ok = figures_day[:7] >= month_str
                     else:
+                        month_s  = str(entry.get("month_date") or "")
                         day_ok   = day_current
-                        month_ok = str(entry.get("month_date") or "") >= month_str
+                        month_ok = month_s >= month_str and not _too_far_ahead(month_s, today_str)
                     return (entry.get("last_today_kwh", 0.0) if day_ok else None,
                             entry.get("last_month_kwh", 0.0) if month_ok else None)
                 # Second strike — believe it and re-baseline both windows.
@@ -8532,24 +8761,44 @@ class Plugin(indigo.PluginBase):
             # Reading is back at or above the baseline — any suspicion was a glitch.
             entry.pop("pending_reset_wh", None)
 
+            prov_ticks = getattr(self, "_prov_tick", None)
+            if prov_ticks is None:
+                prov_ticks = self._prov_tick = {}
+            tick = getattr(self, "_tick_last", 0.0)
             if have_baseline:
                 entry.pop("provisional_wh", None)
+                entry.pop("provisional_date", None)
             elif total_wh == 0 and "provisional_wh" not in entry:
                 # A first-ever reading of 0 may be the phantom 0 a Shelly can
                 # report for one poll. Taken as the baseline, the next real
                 # reading would show the whole lifetime total as today's energy.
                 # Hold it until a second reading agrees. Today and this month
-                # read 0 meanwhile, which is true whichever way it goes.
-                entry["provisional_wh"] = 0.0
-                self.energy_data[key]   = entry
+                # read 0 meanwhile, which is true whichever way it goes. Held
+                # with its date, and the tick it came in.
+                entry["provisional_wh"]   = 0.0
+                entry["provisional_date"] = today_str
+                prov_ticks[key]           = tick
+                self.energy_data[key]     = entry
                 return 0.0, 0.0
             elif "provisional_wh" in entry:
-                prov = entry.pop("provisional_wh")
-                if isinstance(prov, (int, float)) and total_wh <= prov + ENERGY_FIRST_AGREE_WH:
+                if total_wh == 0 and prov_ticks.get(key) == tick:
+                    # A second 0 in the same tick is the same status applied
+                    # twice (the poll and the live link both hold it at start),
+                    # not a second reading: it agrees with nothing yet.
+                    return 0.0, 0.0
+                prov      = entry.pop("provisional_wh")
+                prov_date = str(entry.pop("provisional_date", "") or "")
+                prov_ticks.pop(key, None)
+                if (isinstance(prov, (int, float)) and not isinstance(prov, bool)
+                        and total_wh <= prov + ENERGY_FIRST_AGREE_WH
+                        and prov_date == today_str):
                     # The second reading agrees: a counter that really started at 0.
                     total_base = float(prov)
                 else:
-                    total_base = total_wh    # the 0 was a phantom
+                    # The 0 was a phantom, or it was held on an earlier day (or
+                    # by a version that kept no date), when the use since it is
+                    # not all today's: count from this reading.
+                    total_base = total_wh
                 entry["day_baseline_wh"]   = total_base
                 entry["day_date"]          = today_str
                 entry["month_baseline_wh"] = total_base
@@ -8576,7 +8825,9 @@ class Plugin(indigo.PluginBase):
                 # then reads as a real daily total everywhere downstream. Re-baseline
                 # either way; just don't invent the history.
                 banked_days = _days_between(entry.get("day_date", ""), today_str)
-                if banked_days is not None and 0 < banked_days <= STALE_BANK_MAX_DAYS:
+                if day_ahead:
+                    self._say_future_energy_date(day_date_s, today_str)
+                elif banked_days is not None and 0 < banked_days <= STALE_BANK_MAX_DAYS:
                     entry.setdefault("history", []).append({
                         "date": entry.get("day_date", ""),
                         "kwh":  round(stale_kwh, 4),
@@ -8595,8 +8846,10 @@ class Plugin(indigo.PluginBase):
                 entry["month_baseline_wh"] = total_wh
                 entry["month_date"]        = month_str
                 self._energy_dirty         = True
-            elif str(entry.get("month_date") or "") < month_str:
-                # Same in-place rollover for the month boundary (v3.12).
+            elif (str(entry.get("month_date") or "") < month_str
+                  or _too_far_ahead(entry.get("month_date"), today_str)):
+                # Same in-place rollover for the month boundary (v3.12), and a
+                # month written while the clock read wrong.
                 entry["month_baseline_wh"] = total_wh
                 entry["month_date"]        = month_str
                 self._energy_dirty         = True
@@ -8619,11 +8872,19 @@ class Plugin(indigo.PluginBase):
         Mac's clock stepped back across midnight) runs nothing: a reset there
         would move every baseline to the earlier day and bank the same day
         twice once the clock came right. The reset simply waits until the clock
-        passes the stored date again, and the Event Log says so once.
+        passes the stored date again, and the Event Log says so once. A stored
+        date more than a day ahead was written while the clock read wrong: it
+        is not waited for, and today's reset runs now (it banks nothing for
+        a device whose own date is that wrong one).
         """
         if today_str == self.last_date:
             return False
-        if today_str < str(self.last_date or ""):
+        if (today_str < str(self.last_date or "")
+                and _too_far_ahead(self.last_date, today_str)):
+            # More than a day ahead: written while the clock read wrong. Not a
+            # date to wait for (it could be months away): today's reset runs now.
+            self._say_future_energy_date(self.last_date, today_str)
+        elif today_str < str(self.last_date or ""):
             if getattr(self, "_clock_back_warned", None) != self.last_date:
                 self._clock_back_warned = self.last_date
                 log(f"The Mac's clock reads {today_str}, earlier than the energy day "
@@ -8640,6 +8901,20 @@ class Plugin(indigo.PluginBase):
         with self._energy_lock:                          # survive a CRASH (v3.14)
             self.energy_data.setdefault("__meta__", {})["last_date"] = today_str
         return True
+
+    def _say_future_energy_date(self, stored, today_str):
+        """One WARNING per wrong date, whichever device or path finds it."""
+        warned = getattr(self, "_future_date_warned", None)
+        if warned is None:
+            warned = self._future_date_warned = set()
+        stored = str(stored or "")
+        if stored in warned:
+            return
+        warned.add(stored)
+        log(f"The energy records hold the date {stored}, more than a day after "
+            f"today's date {today_str}, so the Mac's clock must have been wrong for a "
+            f"while. That date is not trusted: today's energy counts afresh from now, "
+            f"and nothing is recorded for the days in between.", level="WARNING")
 
     def _save_energy_if_dirty(self, now):
         """Save energy_data.json when a baseline changed, at most every
@@ -8668,8 +8943,8 @@ class Plugin(indigo.PluginBase):
             # _calc_energy -- has nothing to bank, and banking again wrote a
             # second, near-zero history row for the same date.
             with self._energy_lock:
-                already = str(self.energy_data.get(str(dev.id), {}).get("day_date")
-                              or "") >= today_str
+                stored  = str(self.energy_data.get(str(dev.id), {}).get("day_date") or "")
+                already = stored >= today_str and not _too_far_ahead(stored, today_str)
             if already:
                 self.logger.debug(f"[{dev.name}] Midnight: already rolled over to {today_str}")
                 continue
@@ -8735,7 +9010,8 @@ class Plugin(indigo.PluginBase):
                     # may have rolled this device over while the read above was
                     # in flight, and banking again would write a second row
                     # dated today.
-                    if str(entry.get("day_date") or "") >= today_str:
+                    day_date = str(entry.get("day_date") or "")
+                    if day_date >= today_str and not _too_far_ahead(day_date, today_str):
                         self.logger.debug(
                             f"[{dev.name}] Midnight: rolled over by a poll meanwhile")
                         continue
@@ -8765,8 +9041,10 @@ class Plugin(indigo.PluginBase):
                     # STALE_BANK_MAX_DAYS ago (the same cap the in-place
                     # rollover uses). After a plugin stop of several days the
                     # whole gap would otherwise read as one day's use.
-                    day_date = str(entry.get("day_date") or "")
-                    if base is not None and day_date:
+                    if base is not None and _too_far_ahead(day_date, today_str):
+                        # Written while the clock read wrong: no day to bank.
+                        self._say_future_energy_date(day_date, today_str)
+                    elif base is not None and day_date:
                         yesterday_kwh = max(0.0, (total_wh - base) / 1000.0)
                         banked_days   = _days_between(day_date, today_str)
                         if banked_days is not None and 0 < banked_days <= STALE_BANK_MAX_DAYS:
@@ -8781,9 +9059,10 @@ class Plugin(indigo.PluginBase):
 
                     entry["day_baseline_wh"] = total_wh
                     entry["day_date"]        = today_str
-                    if ("month_baseline_wh" not in entry
-                            or str(entry.get("month_date") or "") < month_str):
-                        month_rolled = str(entry.get("month_date") or "") < month_str
+                    month_s   = str(entry.get("month_date") or "")
+                    month_old = month_s < month_str or _too_far_ahead(month_s, today_str)
+                    if "month_baseline_wh" not in entry or month_old:
+                        month_rolled = month_old
                         entry["month_baseline_wh"] = total_wh
                         entry["month_date"]        = month_str
                         self._log_activity(f'[{dev.name}] Monthly baseline reset for {month_str}')
@@ -8800,7 +9079,9 @@ class Plugin(indigo.PluginBase):
                 # Today starts at 0 now, not at the next poll: until then the
                 # state showed yesterday's total as today's. Only for a device
                 # whose baseline was just taken, and never once stopping.
-                if rebaselined and not _is_stopping(self):
+                # Not to a disabled device: nothing polls it, so the 0 would
+                # stand all day while its plug may be drawing power.
+                if rebaselined and dev.enabled and not _is_stopping(self):
                     kv = energy_state_list(0.0, 0.0 if month_rolled else None)
                     try:
                         dev.updateStatesOnServer(kv)
@@ -8827,7 +9108,7 @@ class Plugin(indigo.PluginBase):
                 f"{', '.join(names[:-1])} and {names[-1]}"
             log(f"Midnight: the energy baseline of {joined} was more than "
                 f"{STALE_BANK_MAX_DAYS} days old, so the use over that gap was not "
-                f"recorded as one day's history. Today counts from midnight as usual.",
+                f"recorded as one day's history. Today's figure counts from now.",
                 level="WARNING")
 
         # v3.19.0: record the date WITH the baselines it describes. It was set
@@ -9085,10 +9366,7 @@ class Plugin(indigo.PluginBase):
                     if holder:
                         self._say_learn_refused(dev, mac, ip, holder)
                         return
-                    with self._props_lock:   # atomic RMW vs dynamic capture (v3.14)
-                        new_props = dict(dev.pluginProps)
-                        new_props["mac_address"] = mac
-                        dev.replacePluginPropsOnServer(new_props)
+                    self._update_props(dev, {"mac_address": mac})
                     self.logger.debug(f"[{dev.name}] MAC backfilled: {mac}")
         except Exception as exc:
             self.logger.debug(f"[{dev.name}] MAC backfill failed: {exc}")
@@ -9656,10 +9934,7 @@ class Plugin(indigo.PluginBase):
                                 return
                             if sib.pluginProps.get("ip_address", "").strip() == ip:
                                 continue
-                            with self._props_lock:
-                                new_props = dict(sib.pluginProps)
-                                new_props["ip_address"] = ip
-                                sib.replacePluginPropsOnServer(new_props)
+                            self._update_props(sib, {"ip_address": ip})
                             self._identity_cleared(sib)
                         # v3.13: keep the scan snapshots current — the freed
                         # old IP must be creatable for a NEW device later in
@@ -9717,9 +9992,7 @@ class Plugin(indigo.PluginBase):
                                 f"if the unit really was swapped use Plugins -> Shelly "
                                 f"Direct -> Accept Replaced Shellys.", level="WARNING")
                         elif not stored and not _is_stopping(self):
-                            new_props = dict(ip_dev.pluginProps)
-                            new_props["mac_address"] = mac_upper
-                            ip_dev.replacePluginPropsOnServer(new_props)
+                            self._update_props(ip_dev, {"mac_address": mac_upper})
                             existing_macs[mac_upper] = ip_dev
                     log(
                         f"[Discovery] {ip:<18} gen={gen}  {label:<22} -- already configured"

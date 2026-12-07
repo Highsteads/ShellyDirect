@@ -329,9 +329,10 @@ def test_opted_in_plugs_show_the_band_and_opted_out_ones_are_restored(plugin_mod
     assert host.shown == [("Lamp", "cheap")] and host.restored == ["TV"]
 
 
-def test_the_ring_is_saved_then_coloured(plugin_mod):
+def test_the_ring_is_saved_then_coloured(plugin_mod, monkeypatch):
     sent, saved = [], {}
     dev = FakeDev(1, "Lamp", props={"price_light": True})
+    monkeypatch.setattr(plugin_mod.indigo.devices, "iter", lambda *a, **k: [dev])
 
     def _rget(url, params=None, timeout=None):
         if url.endswith("GetConfig"):
@@ -343,6 +344,7 @@ def test_the_ring_is_saved_then_coloured(plugin_mod):
                                  _led_component=lambda d: "pluguk_ui", _led_applied={},
                                  _props_lock=threading.RLock(), logger=_logger())
     host._led_set = lambda ip, comp, leds: sent.append((comp, leds)) or FakeResp({})
+    host._update_props = plugin_mod.Plugin._update_props.__get__(host)
     plugin_mod.Plugin._show_price_band(host, dev, "peak")
     saved = json.loads(dev.pluginProps["led_original"])
     assert saved["colors"]["switch:0"]["on"]["rgb"] == [0, 100, 0]
@@ -499,6 +501,7 @@ def test_the_menu_ticks_every_plug_with_a_ring_and_says_so(plugin_mod, monkeypat
                                  _props_lock=threading.RLock(),
                                  _device_components=lambda ip: {"switch:0"} if ip == "192.168.1.26"
                                  else {"switch:0", "pluguk_ui"})
+    host._update_props = plugin_mod.Plugin._update_props.__get__(host)
     garage.pluginProps["ip_address"] = "192.168.1.26"
     plugin_mod.Plugin._set_price_light_all(host, True)
     assert lamp.pluginProps["price_light"] is True and tv.pluginProps["price_light"] is True
@@ -516,6 +519,7 @@ def test_a_plug_that_cannot_be_asked_is_ticked_not_written_off(plugin_mod, monke
     monkeypatch.setattr(plugin_mod.indigo.devices, "iter", lambda *a, **k: [washer], raising=False)
     host = types.SimpleNamespace(price_light_enabled=True, _price_checked=99.0,
                                  _props_lock=threading.RLock(), _device_components=lambda ip: None)
+    host._update_props = plugin_mod.Plugin._update_props.__get__(host)
     plugin_mod.Plugin._set_price_light_all(host, True)
     assert washer.pluginProps["price_light"] is True
     assert "Washer could not be reached, so it shows the price when back if it has a ring." in logged.lines[0][1]
@@ -565,6 +569,7 @@ def test_the_hold_firmware_action_sets_and_clears_the_tick(plugin_mod, monkeypat
     monkeypatch.setattr(plugin_mod.indigo.devices, "__getitem__", lambda self, i: dev, raising=False)
     monkeypatch.setattr(type(plugin_mod.indigo.devices), "__getitem__", lambda self, i: dev)
     host = types.SimpleNamespace(_props_lock=threading.RLock())
+    host._update_props = plugin_mod.Plugin._update_props.__get__(host)
     plugin_mod.Plugin.actionSetFirmwareHold(host, types.SimpleNamespace(deviceId=1, props={"hold": True}))
     assert dev.pluginProps["hold_firmware"] is True
     plugin_mod.Plugin.actionSetFirmwareHold(host, types.SimpleNamespace(deviceId=1, props={"hold": False}))
