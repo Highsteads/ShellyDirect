@@ -19,7 +19,7 @@ For anyone working on the plugin: the tests no longer read the secrets file on t
 
 ## 4.5.13 — 7 December 2026
 
-The Configure dialog now checks every field before it saves. It refuses a server address that is not four numbers or a plain host name, a webhook port outside 1024 to 65535, a battery silence limit below one hour, and price limits that are not numbers or where Peak Above is lower than Cheap Below. A blank field still means the default, and a field you cannot see never stops a save. This matters more than it did, because since 4.5.11 a changed server address re-points every Shelly's webhooks at once.
+The Configure dialog now checks more of its fields before it saves. It refuses a server address that is not four numbers or a plain host name, a webhook port outside 1024 to 65535, a battery silence limit below one hour, and price limits that are not numbers or where Peak Above is lower than Cheap Below. A blank field still means the default, and a field you cannot see never stops a save. This matters more than it did, because since 4.5.11 a changed server address re-points every Shelly's webhooks at once.
 
 Opening a device's settings and saving without changing anything no longer restarts the device. Cover and energy-meter devices have a Channel menu, for the second channel of a two-channel Shelly.
 
