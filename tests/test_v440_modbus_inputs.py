@@ -159,7 +159,7 @@ class FakeResp:
 class FakeDev:
     def __init__(self, type_id="shellyRelay", channel="0", mac=MAC, dev_id=1):
         self.id           = dev_id
-        self.name         = "Hall Light"
+        self.name         = "Desk Light"
         self.deviceTypeId = type_id
         self.pluginProps  = {"ip_address": "192.168.1.80", "channel_id": channel,
                              "mac_address": mac}

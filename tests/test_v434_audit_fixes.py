@@ -53,7 +53,7 @@ class _Logger:
 
 
 class _Dev:
-    def __init__(self, dev_id=101, name="Kitchen Plug", type_id="shellyRelay",
+    def __init__(self, dev_id=101, name="Kettle Plug", type_id="shellyRelay",
                  on=False, enabled=True, configured=True):
         self.id           = dev_id
         self.name         = name
@@ -247,7 +247,7 @@ def test_cover_standard_action_is_refused(plugin_mod, host, monkeypatch):
 
 def test_mismatch_records_where_it_was_seen_and_clearing_forgets_it(plugin_mod, logged):
     p = make_plugin(plugin_mod)
-    dev = types.SimpleNamespace(id=7, name="Garage Plug",
+    dev = types.SimpleNamespace(id=7, name="Porch Plug",
                                 pluginProps={"ip_address": STORED_IP,
                                              "mac_address": STORED_MAC})
     p._identity_mismatch(dev, STORED_IP, OTHER_MAC)

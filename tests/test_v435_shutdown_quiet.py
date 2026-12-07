@@ -54,7 +54,7 @@ def _no_indigo_calls(plugin_mod, monkeypatch):
 
 @pytest.mark.parametrize("msg", [FULL, POWER_ONLY, SWITCHED_OFF, BUTTON])
 def test_a_link_message_after_stopping_touches_nothing(plugin_mod, monkeypatch, msg):
-    host = _host(plugin_mod, [FakeDev(1, "NAS Plug")], monkeypatch)
+    host = _host(plugin_mod, [FakeDev(1, "Bench Plug")], monkeypatch)
     touched = _no_indigo_calls(plugin_mod, monkeypatch)
     host._stopping = True
     host._on_link_message("192.168.1.13", msg)
@@ -63,7 +63,7 @@ def test_a_link_message_after_stopping_touches_nothing(plugin_mod, monkeypatch, 
 
 
 def test_pushed_readings_are_not_written_once_stopping(plugin_mod, monkeypatch):
-    host = _host(plugin_mod, [FakeDev(1, "NAS Plug")], monkeypatch)
+    host = _host(plugin_mod, [FakeDev(1, "Bench Plug")], monkeypatch)
     host._on_link_message("192.168.1.13", FULL)
     assert host._link_dirty, "the reading is waiting for the next tick"
     touched = _no_indigo_calls(plugin_mod, monkeypatch)
@@ -74,7 +74,7 @@ def test_pushed_readings_are_not_written_once_stopping(plugin_mod, monkeypatch):
 
 def test_the_message_still_works_before_stopping(plugin_mod, monkeypatch):
     """The guard must not be a blanket refusal."""
-    host = _host(plugin_mod, [FakeDev(1, "NAS Plug")], monkeypatch)
+    host = _host(plugin_mod, [FakeDev(1, "Bench Plug")], monkeypatch)
     host._stopping = False
     host._on_link_message("192.168.1.13", SWITCHED_OFF)
     assert host.applied and host.applied[0][1]["output"] is False
@@ -86,10 +86,10 @@ def test_a_poll_after_stopping_asks_nobody(plugin_mod):
     for name in ("_poll_relay", "_poll_uni", "_poll_cover", "_poll_dimmer", "_poll_i4",
                  "_poll_em", "_poll_rgbw", "_poll_blu_sensor"):
         setattr(host, name, lambda dev, n=name: calls.append(n))
-    plugin_mod.Plugin._poll_device(host, FakeDev(1, "NAS Plug"))
+    plugin_mod.Plugin._poll_device(host, FakeDev(1, "Bench Plug"))
     assert calls == []
     host._stopping = False
-    plugin_mod.Plugin._poll_device(host, FakeDev(1, "NAS Plug"))
+    plugin_mod.Plugin._poll_device(host, FakeDev(1, "Bench Plug"))
     assert calls == ["_poll_relay"]
 
 

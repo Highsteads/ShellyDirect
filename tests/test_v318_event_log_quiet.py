@@ -63,7 +63,7 @@ class _Logger:
 
 
 class _Dev:
-    def __init__(self, dev_id=101, name="Kitchen Plug", type_id="shellyRelay",
+    def __init__(self, dev_id=101, name="Kettle Plug", type_id="shellyRelay",
                  on=False, props=None):
         self.id           = dev_id
         self.name         = name
@@ -104,15 +104,15 @@ def _host(plugin_mod, log_activity=False, **extra):
 
 def test_narration_defaults_to_the_plugins_own_log(plugin_mod):
     h = _host(plugin_mod)
-    h._log_activity('sent "Kitchen Plug" on')
-    assert h.logger.at("DEBUG") == ['sent "Kitchen Plug" on']
+    h._log_activity('sent "Kettle Plug" on')
+    assert h.logger.at("DEBUG") == ['sent "Kettle Plug" on']
     assert h.logger.reached_event_log == []
 
 
 def test_narration_reaches_the_event_log_when_the_user_asks(plugin_mod):
     h = _host(plugin_mod, log_activity=True)
-    h._log_activity('sent "Kitchen Plug" on')
-    assert h.logger.at("INFO") == ['sent "Kitchen Plug" on']
+    h._log_activity('sent "Kettle Plug" on')
+    assert h.logger.at("INFO") == ['sent "Kettle Plug" on']
     assert h.logger.at("DEBUG") == []
 
 
@@ -163,14 +163,14 @@ def _drive_relay(plugin_mod, monkeypatch, device_action, succeeds=True,
 def test_relay_on_no_longer_narrates_to_the_event_log(plugin_mod, monkeypatch):
     logger, event_log = _drive_relay(
         plugin_mod, monkeypatch, plugin_mod.indigo.kDeviceAction.TurnOn)
-    assert logger.at("DEBUG") == ['sent "Kitchen Plug" on']
+    assert logger.at("DEBUG") == ['sent "Kettle Plug" on']
     assert event_log == []
 
 
 def test_relay_off_no_longer_narrates_to_the_event_log(plugin_mod, monkeypatch):
     logger, event_log = _drive_relay(
         plugin_mod, monkeypatch, plugin_mod.indigo.kDeviceAction.TurnOff)
-    assert logger.at("DEBUG") == ['sent "Kitchen Plug" off']
+    assert logger.at("DEBUG") == ['sent "Kettle Plug" off']
     assert event_log == []
 
 
@@ -178,7 +178,7 @@ def test_relay_echo_still_available_on_request(plugin_mod, monkeypatch):
     logger, event_log = _drive_relay(
         plugin_mod, monkeypatch, plugin_mod.indigo.kDeviceAction.TurnOn,
         log_activity=True)
-    assert logger.at("INFO") == ['sent "Kitchen Plug" on']
+    assert logger.at("INFO") == ['sent "Kettle Plug" on']
 
 
 def test_a_failed_on_is_still_an_ERROR_in_the_event_log(plugin_mod, monkeypatch):
@@ -187,14 +187,14 @@ def test_a_failed_on_is_still_an_ERROR_in_the_event_log(plugin_mod, monkeypatch)
     logger, event_log = _drive_relay(
         plugin_mod, monkeypatch, plugin_mod.indigo.kDeviceAction.TurnOn,
         succeeds=False)
-    assert event_log == [("ERROR", 'failed to send on to "Kitchen Plug"')]
+    assert event_log == [("ERROR", 'failed to send on to "Kettle Plug"')]
 
 
 def test_a_failed_off_is_still_an_ERROR_in_the_event_log(plugin_mod, monkeypatch):
     logger, event_log = _drive_relay(
         plugin_mod, monkeypatch, plugin_mod.indigo.kDeviceAction.TurnOff,
         succeeds=False)
-    assert event_log == [("ERROR", 'failed to send off to "Kitchen Plug"')]
+    assert event_log == [("ERROR", 'failed to send off to "Kettle Plug"')]
 
 
 def test_a_locked_device_still_WARNS_in_the_event_log(plugin_mod, monkeypatch):
@@ -202,14 +202,14 @@ def test_a_locked_device_still_WARNS_in_the_event_log(plugin_mod, monkeypatch):
         plugin_mod, monkeypatch, plugin_mod.indigo.kDeviceAction.TurnOff,
         props={"lock_off": True})
     assert event_log == [("WARNING",
-                          "[Kitchen Plug] Turn Off blocked - device is locked")]
+                          "[Kettle Plug] Turn Off blocked - device is locked")]
 
 
 def test_a_missing_ip_is_still_an_ERROR_in_the_event_log(plugin_mod, monkeypatch):
     logger, event_log = _drive_relay(
         plugin_mod, monkeypatch, plugin_mod.indigo.kDeviceAction.TurnOn,
         props={"ip_address": "  "})
-    assert event_log == [("ERROR", "[Kitchen Plug] Turn On not sent: no IP address configured")]
+    assert event_log == [("ERROR", "[Kettle Plug] Turn On not sent: no IP address configured")]
 
 
 def test_dimmer_brightness_echo_is_quiet_too(plugin_mod, monkeypatch):
@@ -224,7 +224,7 @@ def test_dimmer_brightness_echo_is_quiet_too(plugin_mod, monkeypatch):
     action = types.SimpleNamespace(
         deviceAction=plugin_mod.indigo.kDeviceAction.SetBrightness, actionValue=42)
     plugin_mod.Plugin.actionControlDimmer(h, action, dev)
-    assert h.logger.at("DEBUG") == ['sent "Kitchen Plug" brightness -> 42%']
+    assert h.logger.at("DEBUG") == ['sent "Kettle Plug" brightness -> 42%']
     assert event_log == []
     assert dev.written["brightnessLevel"] == 42   # the work still happened
 
@@ -263,7 +263,7 @@ def test_a_healthy_webhook_pass_says_nothing_in_the_event_log(plugin_mod, monkey
     _ensure(plugin_mod, h)          # and again, and again, all day
     assert event_log == []
     oks = [m for m in h.logger.at("DEBUG") if m.endswith("Webhooks OK")]
-    assert oks == ["[Kitchen Plug] Webhooks OK"] * 2   # the plugin's own log keeps it
+    assert oks == ["[Kettle Plug] Webhooks OK"] * 2   # the plugin's own log keeps it
 
 
 def test_a_repair_that_worked_is_announced_once_and_then_falls_quiet(plugin_mod,
@@ -280,7 +280,7 @@ def test_a_repair_that_worked_is_announced_once_and_then_falls_quiet(plugin_mod,
     assert 101 in h._webhook_bad
 
     _ensure(plugin_mod, h)
-    assert event_log[1] == ("INFO", "[Kitchen Plug] Webhooks OK again")
+    assert event_log[1] == ("INFO", "[Kettle Plug] Webhooks OK again")
     assert 101 not in h._webhook_bad
 
     _ensure(plugin_mod, h)
@@ -300,8 +300,8 @@ def _unreachable(plugin_mod, h, times=1):
 
 
 def test_a_single_unreachable_attempt_is_quiet(plugin_mod, monkeypatch):
-    """v3.18.1. A plug that is off most of the week — the washing machine
-    monitor — can vanish between the health check's reachability probe and the
+    """v3.18.1. A plug that is off most of the week — an appliance plug
+    switched off at the wall — can vanish between the health check's reachability probe and the
     configure that follows it, and that raced a WARNING into the event log on
     the FIRST try. The health check retries by itself, so below the threshold
     this is a debug line and nothing else."""
@@ -344,7 +344,7 @@ def test_a_device_that_stays_away_arms_the_latch(plugin_mod, monkeypatch):
     assert 101 in h._webhook_bad
 
     _ensure(plugin_mod, h)
-    assert event_log[1] == ("INFO", "[Kitchen Plug] Webhooks OK again")
+    assert event_log[1] == ("INFO", "[Kettle Plug] Webhooks OK again")
 
 
 def test_a_recovered_device_starts_its_count_again(plugin_mod, monkeypatch):
@@ -415,7 +415,7 @@ def test_a_button_press_is_quiet(plugin_mod):
     plugin_mod.Plugin._apply_webhook_event(
         h, dev, {"type": ["button"], "event": ["single"], "input_id": ["2"]})
     assert h.logger.reached_event_log == []
-    assert h.logger.at("DEBUG") == ['[webhook] "Kitchen Plug" input2 single_press']
+    assert h.logger.at("DEBUG") == ['[webhook] "Kettle Plug" input2 single_press']
 
 
 # ── the preference is real, reaches both readers, and defaults to quiet ──────

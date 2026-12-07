@@ -772,7 +772,7 @@ def test_the_tick_checks_the_date_and_saves(plugin_mod, monkeypatch, lines):
     p.sleep               = _sleep
     p._check_date_change  = lambda today: dates.append(today)
     p._save_energy_if_dirty = lambda now: saves.append(now)
-    p._note_tick          = lambda now: None
+    p._note_tick          = lambda now, mono=None: None
     p._note_tick_done     = lambda now: None
     p._retry_listener     = lambda now: None
     p._flush_presence     = lambda now=None: None

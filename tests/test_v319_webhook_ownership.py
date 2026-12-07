@@ -59,13 +59,13 @@ def _by_id(*devs):
 
 # ── stale_hook_reason ────────────────────────────────────────────────────────
 
-CHARGER = FakeDev(1507, "Qashqai Charger Plug", ip=CHARGER_IP)
-WASHER  = FakeDev(1220, "Washing Machine Monitor", ip=WASHER_IP)
+CHARGER = FakeDev(1507, "Spare Plug", ip=CHARGER_IP)
+WASHER  = FakeDev(1220, "Workshop Heater", ip=WASHER_IP)
 
 
 def test_a_hook_for_a_device_on_another_shelly_is_stale(plugin_mod):
-    """THE 26-09-2026 live fault: the charger plug held the washing machine
-    monitor's hooks. The washer device exists, so the old rule kept them."""
+    """THE 26-09-2026 live fault: one plug held another plug's hooks.
+    That other device exists, so the old rule kept them."""
     why = plugin_mod.stale_hook_reason(_url(1220), CHARGER_IP, _by_id(CHARGER, WASHER),
                                        SERVER, PORT)
     assert "1220" in why and WASHER_IP in why
@@ -125,7 +125,7 @@ def test_the_charger_plug_loses_the_washers_hooks_and_keeps_its_own(plugin_mod):
 
 
 def test_an_exact_duplicate_is_removed_once(plugin_mod):
-    """The Mac Mini and Fire plugs carried every hook twice."""
+    """Two plugs were found carrying every hook twice."""
     on = _url(1507)
     hooks = [_hook(1, on), _hook(2, on), _hook(3, on, event="switch.off")]
     delete, have = plugin_mod.classify_hooks(hooks, CHARGER_IP, {on},

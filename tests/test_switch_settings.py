@@ -76,7 +76,7 @@ def test_a_blank_turn_off_after_is_not_in_the_wanted_config(plugin_mod, blank):
 
 @pytest.mark.parametrize("blank", ["", "   ", None], ids=repr)
 def test_a_blank_field_never_writes_auto_off_to_a_relay_that_pulses(rig, blank):
-    """The garage-door case: Manage is ticked for After a Power Cut only. The
+    """The door-relay case: Manage is ticked for After a Power Cut only. The
     relay's own two-second auto-off must not be touched, or the door contact
     would stay made."""
     wire = rig.wire({"Switch.GetConfig": [Resp(dict(PULSE_RELAY))],

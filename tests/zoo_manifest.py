@@ -59,7 +59,7 @@ CASES: list[ShellyCase] = [
     # ── Real captures from the live fleet ────────────────────────────────────
     _real("relay_plug_pluspluguk", [("shellyRelay", 0)],
           note="Shelly Plus Plug UK — app in APP_INFO (primary path)"),
-    _real("relay_garage_mini1g4", [("shellyRelay", 0)],
+    _real("relay_mini1g4", [("shellyRelay", 0)],
           note="Shelly 1 Mini Gen 4 — in APP_INFO from v3.19.0 (it was "
                "classified from switch:0 by the fallback before that)"),
 

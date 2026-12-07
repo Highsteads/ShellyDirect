@@ -13,6 +13,10 @@ ShellyDirect.indigoPlugin/Contents/Packages/
 # Secrets (never commit)
 Contents/Server Plugin/secrets.py
 Contents/Server Plugin/IndigoSecrets.py
+IndigoSecrets.py
+**/IndigoSecrets.py
+secrets.py
+**/secrets.py
 
 # Personal/local files
 CLAUDE.md
@@ -20,4 +24,5 @@ CLAUDE.md
 
 # Test runner artefacts
 .pytest_cache/
+.ruff_cache/
 AGENTS.md

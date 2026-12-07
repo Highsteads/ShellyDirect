@@ -13,6 +13,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The energy day figures turn on local midnight and the clock change, so
+    # the suite runs in three zones: the house's own, one far ahead of UTC
+    # and one far behind. A test that passes only in one of them is a fault.
+    strategy:
+      fail-fast: false
+      matrix:
+        tz: ["Europe/London", "Pacific/Auckland", "America/Los_Angeles"]
+    env:
+      TZ: ${{ matrix.tz }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -20,10 +29,12 @@ jobs:
           python-version: "3.13"   # matches Indigo 2025.2's embedded Python
       - name: Syntax check
         run: python -m compileall -q "ShellyDirect.indigoPlugin/Contents/Server Plugin"
+      # Test tools come from requirements-dev.txt (pinned ranges), so a new
+      # pytest or ruff release cannot turn CI red without a change in the repo.
+      - name: Install test tools
+        run: pip install -r requirements-dev.txt
       - name: Lint (ruff — errors only, see ruff.toml)
-        run: |
-          pip install ruff
-          ruff check .
+        run: ruff check .
       # The job has been named "tests" since it was created and ran none —
       # compileall and ruff say the code parses and lints, which reads as
       # covered while the suite below had never once run on a push. Same fault
@@ -40,10 +51,8 @@ jobs:
           # requests is deliberately NOT in requirements.txt: Indigo pre-installs
           # it, and pinning it there dragged a redundant copy of requests +
           # certifi + urllib3 into Contents/Packages on every install (v3.15).
-          # A CI runner is not Indigo, so it has to be added back here — that
-          # file describes what INDIGO must fetch, not what a bare Python needs.
-          pip install requests
-      - name: Contract tests (pytest)
-        run: |
-          pip install pytest
-          python -m pytest tests -q
+          # A CI runner is not Indigo, so requirements-dev.txt adds it back.
+      # No pipe after pytest and nothing after it on the line, so a failing
+      # test fails the job.
+      - name: Contract tests (pytest, TZ=${{ matrix.tz }})
+        run: python -m pytest tests -q

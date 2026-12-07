@@ -18,6 +18,9 @@
 from __future__ import annotations
 
 import time
+import types
+
+import pytest
 
 from test_relay_status_readings import IP, Dev, _activity, _apply, _link_rig, _push
 import test_relay_status_readings as _base
@@ -40,10 +43,87 @@ def test_a_stale_poll_writing_the_old_state_does_not_swallow_the_next_change(rig
     assert [f[0] for f in rig.fired] == ["switchedOutsideIndigo"] * 2
 
 
+def _command(rig, dev, word, sent=True):
+    """Indigo's own on/off/toggle through actionControlDevice, with the
+    Shelly's answer stood in for: True (done), False or REPLY_LOST."""
+    kda = rig.mod.indigo.kDeviceAction
+    rig.p._command_ip   = lambda d, *a, **k: IP
+    rig.p._set_output   = lambda d, ip, on: (rig.p._switch_cmd_at.__setitem__(
+        (IP, 0), time.monotonic()) or sent)
+    rig.p._log_activity = lambda msg: None
+    dev.enabled = True
+    dev.onState = dev.states["onOffState"]
+    rig.p.actionControlDevice(types.SimpleNamespace(deviceAction=getattr(kda, word)), dev)
+
+
 def test_an_indigo_command_a_moment_before_the_record_still_counts(rig):
+    """AUDIT-P4 N1 (b): Indigo's off is stamped just before the link records
+    an outside "on"; the off then lands. The next outside "on" is new."""
     dev = Dev(on=False)
-    rig.p._switch_cmd_at[(IP, 0)] = time.monotonic()                     # Indigo: off
+    rig.p._switch_cmd_at[(IP, 0)] = time.monotonic()                     # Indigo: off, stamped
     _apply(rig, dev, {"id": 0, "output": True, "source": "button"})     # recorded just after
+    _command(rig, dev, "TurnOff")                                        # the off lands, shown done
+    assert dev.states["onOffState"] is False
+    _apply(rig, dev, {"id": 0, "output": True, "source": "button"})     # outside: on again
+    assert len(rig.fired) == 2
+
+
+@pytest.mark.parametrize("word,state", [("TurnOn", True), ("TurnOff", False),
+                                        ("Toggle", True)])
+def test_a_command_shown_done_records_its_state_in_the_memo(rig, word, state):
+    dev = Dev(on=False)
+    _command(rig, dev, word)
+    assert rig.p._relay_changes[dev.id][0] is state
+
+
+@pytest.mark.parametrize("answer", [False, "lost"], ids=["failed", "reply lost"])
+def test_a_command_not_shown_done_records_nothing(rig, answer):
+    dev = Dev(on=False)
+    sent = rig.mod.REPLY_LOST if answer == "lost" else False
+    _command(rig, dev, "TurnOn", sent=sent)
+    assert dev.id not in rig.p._relay_changes
+
+
+def test_on_for_seconds_records_its_state_in_the_memo(rig):
+    dev = Dev(on=False)
+    dev.enabled = True
+    rig.p._command_ip   = lambda d, *a, **k: IP
+    rig.p._switch_set   = lambda *a, **k: True
+    rig.p._log_activity = lambda msg: None
+    rig.monkeypatch.setattr(rig.mod.indigo, "devices", {dev.id: dev})
+    rig.p.actionOnForSeconds(types.SimpleNamespace(deviceId=dev.id,
+                                                       props={"seconds": "30"}))
+    assert rig.p._relay_changes.get(dev.id, (None,))[0] is True
+
+
+# ── AUDIT-P6b N4: a command a moment before an outside change ────────────────
+
+def test_a_command_just_before_an_outside_change_seen_twice_gives_one_trigger(rig):
+    """Indigo turns it on; half a second later someone turns it off at the
+    plug. The link and a poll both report the off: one trigger, not two."""
+    dev = Dev(on=False)
+    _command(rig, dev, "TurnOn")                                         # Indigo: on
+    stale = Dev(on=True)                                                 # the poll's copy
+    _apply(rig, dev, {"id": 0, "output": False, "source": "button"})    # link: off, outside
+    _apply(rig, stale, {"id": 0, "output": False, "source": "button"})  # poll: the same off
+    assert [f[0] for f in rig.fired] == ["switchedOutsideIndigo"]
+
+
+def test_six_real_alternating_changes_in_a_second_give_six_triggers(rig):
+    dev = Dev(on=False)
+    for i in range(6):
+        on = (i % 2 == 0)
+        _apply(rig, dev, {"id": 0, "output": on, "source": "button"})
+    assert [f[0] for f in rig.fired] == ["switchedOutsideIndigo"] * 6
+
+
+def test_a_command_whose_state_was_not_written_still_counts(rig):
+    """A command shown as done records its state; one that was not (a lost
+    reply, a firmware put-back) still makes the next same-state report new
+    when it was sent after the record."""
+    dev = Dev(on=False)
+    _apply(rig, dev, {"id": 0, "output": True, "source": "button"})     # outside: on
+    rig.p._switch_cmd_at[(IP, 0)] = time.monotonic() + 0.001            # put-back: off, after
     dev.states["onOffState"] = False                                     # the off lands
     _apply(rig, dev, {"id": 0, "output": True, "source": "button"})     # outside: on again
     assert len(rig.fired) == 2

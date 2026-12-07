@@ -129,7 +129,7 @@ def _warnings(host):
 
 def test_offline_device_is_skipped_silently(plugin_mod, monkeypatch, host):
     """A plug switched off at the wall must not warn every midnight."""
-    dev = _Dev("Washing Machine Monitor", "192.168.1.118", online=False)
+    dev = _Dev("Workshop Heater", "192.168.1.118", online=False)
     _run(plugin_mod, monkeypatch, host, [dev])
 
     assert host.reads == [], "an offline device must not be polled at all"
@@ -139,7 +139,7 @@ def test_offline_device_is_skipped_silently(plugin_mod, monkeypatch, host):
 
 def test_online_device_is_still_polled(plugin_mod, monkeypatch, host):
     """The guard must not stop the reset it exists to protect."""
-    dev = _Dev("Dehumidifier Plug", "192.168.1.106", online=True)
+    dev = _Dev("Fan Plug", "192.168.1.106", online=True)
     _run(plugin_mod, monkeypatch, host, [dev])
 
     assert len(host.reads) == 1

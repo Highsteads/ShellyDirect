@@ -96,7 +96,7 @@ def test_components_follow_the_channel(plugin_mod):
 # ── routing ──────────────────────────────────────────────────────────────────
 
 def test_the_full_status_is_applied_on_the_next_tick(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug")
+    plug = FakeDev(1, "Bench Plug")
     host = _host(plugin_mod, [plug], monkeypatch)
     host._on_link_message("192.168.1.13", FULL)
     assert host._link_status[1]["apower"] == 32.6
@@ -105,7 +105,7 @@ def test_the_full_status_is_applied_on_the_next_tick(plugin_mod, monkeypatch):
 
 
 def test_power_alone_waits_but_a_switch_is_applied_at_once(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug")
+    plug = FakeDev(1, "Bench Plug")
     host = _host(plugin_mod, [plug], monkeypatch)
     host._on_link_message("192.168.1.13", FULL)
     host._apply_link_updates(1000.0)
@@ -159,7 +159,7 @@ def test_a_device_at_another_address_is_untouched(plugin_mod, monkeypatch):
 # ── identity ─────────────────────────────────────────────────────────────────
 
 def test_the_wrong_box_at_the_address_is_ignored(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", mac="AABBCC0000EE")
+    plug = FakeDev(1, "Bench Plug", mac="AABBCC0000EE")
     host = _host(plugin_mod, [plug], monkeypatch)
     host._on_link_message("192.168.1.13", FULL)
     host._apply_link_updates(1000.0)
@@ -169,7 +169,7 @@ def test_the_wrong_box_at_the_address_is_ignored(plugin_mod, monkeypatch):
 # ── button presses ───────────────────────────────────────────────────────────
 
 def test_a_pushed_button_press_fires_the_trigger_once(plugin_mod, monkeypatch):
-    garage = FakeDev(6, "Garage", ip="192.168.1.26", mac="AABBCC000003")
+    garage = FakeDev(6, "Gate", ip="192.168.1.26", mac="AABBCC000003")
     host = _host(plugin_mod, [garage], monkeypatch)
     host._on_link_message("192.168.1.26", BUTTON)
     assert host.fired == [("inputButtonPress", 6, {"input_id": "0", "press_type": "double"})]
@@ -183,7 +183,7 @@ def test_only_the_channel_0_relay_owns_the_input(plugin_mod, monkeypatch):
 
 
 def test_a_script_event_is_not_a_button(plugin_mod, monkeypatch):
-    garage = FakeDev(6, "Garage", ip="192.168.1.26", mac="AABBCC000003")
+    garage = FakeDev(6, "Gate", ip="192.168.1.26", mac="AABBCC000003")
     host = _host(plugin_mod, [garage], monkeypatch)
     host._on_link_message("192.168.1.26", {"src": BUTTON["src"], "method": "NotifyEvent",
                                            "params": {"events": [{"component": "script:1",
@@ -267,7 +267,7 @@ def test_a_dropped_link_reconnects_with_back_off_until_stopped(plugin_mod, monke
 def test_link_live_for_reads_the_devices_address(plugin_mod):
     link = types.SimpleNamespace(live=lambda now=None: True)
     host = types.SimpleNamespace(_links={"192.168.1.13": link})
-    assert plugin_mod.Plugin._link_live_for(host, FakeDev(1, "NAS Plug")) is True
+    assert plugin_mod.Plugin._link_live_for(host, FakeDev(1, "Bench Plug")) is True
     assert plugin_mod.Plugin._link_live_for(host, FakeDev(2, "Other", ip="192.168.1.99")) is False
 
 
@@ -283,7 +283,7 @@ def test_no_links_when_switched_off(plugin_mod, pref):
 
 
 def test_links_are_started_and_stopped_to_match_the_devices(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug")
+    plug = FakeDev(1, "Bench Plug")
     blu = FakeDev(2, "Button", type_id="shellyBluButton", ip="192.168.1.50")
     monkeypatch.setattr(plugin_mod.indigo.devices, "iter", lambda *a, **k: [plug, blu],
                         raising=False)

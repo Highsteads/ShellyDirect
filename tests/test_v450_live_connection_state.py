@@ -91,7 +91,7 @@ def _live_writes(dev):
 # ── link up, link down ───────────────────────────────────────────────────────
 
 def test_a_live_link_writes_true(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": False})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": False})
     host = _host(plugin_mod, [plug], monkeypatch)
     host._sync_live_states(1001.0)
     assert _live_writes(plug) == [("liveConnection", True,
@@ -99,7 +99,7 @@ def test_a_live_link_writes_true(plugin_mod, monkeypatch):
 
 
 def test_a_dropped_link_writes_false(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": True})
     host = _host(plugin_mod, [plug], monkeypatch)
     host._links[IP].connected = False               # what ShellyLink._run does
     host._sync_live_states(1001.0)
@@ -110,14 +110,14 @@ def test_a_dropped_link_writes_false(plugin_mod, monkeypatch):
 def test_a_link_gone_quiet_is_not_connected(plugin_mod, monkeypatch):
     """The state is the link's own live() answer, so a socket that is open but
     has said nothing for LINK_LIVE_WINDOW reads False, as Show Plugin Info does."""
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": True})
     host = _host(plugin_mod, [plug], monkeypatch)
     host._sync_live_states(1000.0 + plugin_mod.LINK_LIVE_WINDOW + 1)
     assert plug.states["liveConnection"] is False
 
 
 def test_no_link_object_means_not_connected(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": True})
     host = _host(plugin_mod, [plug], monkeypatch, linked=())
     host._sync_live_states(1001.0)
     assert plug.states["liveConnection"] is False
@@ -126,7 +126,7 @@ def test_no_link_object_means_not_connected(plugin_mod, monkeypatch):
 # ── no write when nothing changed ────────────────────────────────────────────
 
 def test_an_unchanged_state_is_not_written_again(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": False})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": False})
     host = _host(plugin_mod, [plug], monkeypatch)
     for tick in range(5):
         host._sync_live_states(1001.0 + tick)
@@ -134,7 +134,7 @@ def test_an_unchanged_state_is_not_written_again(plugin_mod, monkeypatch):
 
 
 def test_a_drop_and_reconnect_between_ticks_writes_nothing(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": True})
     host = _host(plugin_mod, [plug], monkeypatch)
     host._links[IP].connected = False
     host._links[IP].connected = True                # back before the next tick
@@ -152,7 +152,7 @@ def _start(host, dev):
 
 
 def test_a_stale_true_from_the_last_run_is_seeded_false(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": True})
     host = _host(plugin_mod, [plug], monkeypatch, linked=())      # no links yet
     _start(host, plug)
     assert _live_writes(plug) == [("liveConnection", False,
@@ -161,14 +161,14 @@ def test_a_stale_true_from_the_last_run_is_seeded_false(plugin_mod, monkeypatch)
 
 
 def test_a_device_made_before_the_state_existed_gets_it(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={})                      # no liveConnection yet
+    plug = FakeDev(1, "Bench Plug", states={})                      # no liveConnection yet
     host = _host(plugin_mod, [plug], monkeypatch, linked=())
     _start(host, plug)
     assert plug.states["liveConnection"] is False
 
 
 def test_starting_a_device_asks_for_its_link_on_the_next_tick(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug")
+    plug = FakeDev(1, "Bench Plug")
     host = _host(plugin_mod, [plug], monkeypatch, linked=())
     _start(host, plug)
     assert host._links_checked == 0.0
@@ -188,7 +188,7 @@ def test_a_disabled_device_is_not_connected(plugin_mod, monkeypatch):
 
 
 def test_stopping_a_device_writes_false(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": True})
     host = _host(plugin_mod, [plug], monkeypatch)
     host._links[IP].last_msg = time.time()                        # link still live
     assert host._live_wanted(plug) is True
@@ -201,7 +201,7 @@ def test_stopping_a_device_writes_false(plugin_mod, monkeypatch):
 def test_the_tick_writes_nothing_while_the_plugin_stops(plugin_mod, monkeypatch):
     """v4.3.5: a tick or a link frame that lands while the plugin stops must
     not call indigo.* -- Indigo may already be closing its connection."""
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": True})
     host = _host(plugin_mod, [plug], monkeypatch)
     host._stopping = True
     host._links[IP].connected = False
@@ -211,7 +211,7 @@ def test_the_tick_writes_nothing_while_the_plugin_stops(plugin_mod, monkeypatch)
 
 
 def test_the_sweep_does_not_even_list_devices_while_stopping(plugin_mod, monkeypatch):
-    host = _host(plugin_mod, [FakeDev(1, "NAS Plug")], monkeypatch)
+    host = _host(plugin_mod, [FakeDev(1, "Bench Plug")], monkeypatch)
 
     def _no_iter(_filter=None):
         raise AssertionError("indigo.devices was read while the plugin stops")
@@ -225,7 +225,7 @@ def test_a_plugin_stop_leaves_no_device_reading_connected(plugin_mod, monkeypatc
     a connection it is still using (plugin_base._pre_shutdown), THEN shutdown().
     So the stop is where False is written: a plugin that is stopped or disabled
     must not leave its devices saying "connected" until it next starts."""
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": True})
     host = _host(plugin_mod, [plug], monkeypatch)
     host._links[IP].last_msg = time.time()
     host._stopping = True                                         # stop_concurrent_thread ran
@@ -235,7 +235,7 @@ def test_a_plugin_stop_leaves_no_device_reading_connected(plugin_mod, monkeypatc
 
 
 def test_a_failed_write_at_stop_cannot_raise(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": True})
 
     def _boom(*a, **k):
         raise RuntimeError("CClientMgr not created")
@@ -261,7 +261,7 @@ def test_a_disabled_device_without_the_state_is_left_alone(plugin_mod, monkeypat
 
 
 def test_an_enabled_device_whose_seed_failed_is_put_right_by_the_tick(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={})                      # started, seed write lost
+    plug = FakeDev(1, "Bench Plug", states={})                      # started, seed write lost
     host = _host(plugin_mod, [plug], monkeypatch)
     host._sync_live_states(1001.0)
     assert plug.states["liveConnection"] is True
@@ -283,7 +283,7 @@ def test_every_tick_brings_the_states_into_line(plugin_mod):
 
 
 def test_turning_the_setting_off_reads_not_connected(plugin_mod, monkeypatch):
-    plug = FakeDev(1, "NAS Plug", states={"liveConnection": True})
+    plug = FakeDev(1, "Bench Plug", states={"liveConnection": True})
     host = _host(plugin_mod, [plug], monkeypatch)
     host._link_capable = lambda: False
     host._link_warned_import = lambda: True
@@ -359,17 +359,17 @@ def test_a_failed_write_does_not_stop_the_sweep(plugin_mod, monkeypatch):
 # ── the reports read the same source ─────────────────────────────────────────
 
 def test_the_report_names_devices_by_their_link(plugin_mod, monkeypatch):
-    up     = FakeDev(1, "NAS Plug")
-    down   = FakeDev(2, "Washer", ip="192.168.1.14")
+    up     = FakeDev(1, "Bench Plug")
+    down   = FakeDev(2, "Toaster", ip="192.168.1.14")
     sensor = FakeDev(3, "Flood", type_id="shellyFlood", ip="192.168.1.15")
     spare  = FakeDev(4, "Spare", ip="192.168.1.16", enabled=False)
     host = _host(plugin_mod, [up, down, sensor, spare], monkeypatch)
-    assert host._live_report(1001.0) == (["NAS Plug"], ["Washer"])
+    assert host._live_report(1001.0) == (["Bench Plug"], ["Toaster"])
 
 
 def test_the_banner_names_the_devices_without_a_link(plugin_mod, monkeypatch):
-    up   = FakeDev(1, "NAS Plug", states={"deviceOnline": True})
-    down = FakeDev(2, "Washer", ip="192.168.1.14", states={"deviceOnline": False})
+    up   = FakeDev(1, "Bench Plug", states={"deviceOnline": True})
+    down = FakeDev(2, "Toaster", ip="192.168.1.14", states={"deviceOnline": False})
     host = _host(plugin_mod, [up, down], monkeypatch)
     host.webhook_port, host.webhook_server, host.server_ip = 8178, object(), "192.168.1.2"
     host.subnets_raw, host._zc, host._mdns_map = "192.168.1", None, {}
@@ -378,11 +378,11 @@ def test_the_banner_names_the_devices_without_a_link(plugin_mod, monkeypatch):
     host._banner_extras = plugin_mod.Plugin._banner_extras.__get__(host)
     extras = dict(host._banner_extras())
     assert extras["Live Connections:"] == "1 of 1 Shellys"
-    assert extras["No Live Connection:"] == "Washer"
+    assert extras["No Live Connection:"] == "Toaster"
 
 
 def test_the_banner_has_no_missing_line_when_all_are_up(plugin_mod, monkeypatch):
-    up = FakeDev(1, "NAS Plug", states={"deviceOnline": True})
+    up = FakeDev(1, "Bench Plug", states={"deviceOnline": True})
     host = _host(plugin_mod, [up], monkeypatch)
     host.webhook_port, host.webhook_server, host.server_ip = 8178, object(), "192.168.1.2"
     host.subnets_raw, host._zc, host._mdns_map = "192.168.1", None, {}
@@ -413,7 +413,7 @@ def test_other_dynamic_states_keep_their_plain_label(plugin_mod):
 
 
 def test_the_state_list_uses_the_honest_label(plugin_mod, monkeypatch):
-    dev = FakeDev(1, "NAS Plug", states={"wsConnected": False})
+    dev = FakeDev(1, "Bench Plug", states={"wsConnected": False})
     dev.pluginProps["seenDynamicKeys"] = "wsConnected:b,wifiRssi:n"
     base = type("PluginBase", (), {"getDeviceStateList": lambda self, d: []})
     monkeypatch.setattr(plugin_mod.indigo, "PluginBase", base)

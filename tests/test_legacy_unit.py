@@ -9,62 +9,21 @@
 # Version:     1.0
 
 import re
-import sys
 import threading
 import types
 import unittest
 from unittest.mock import MagicMock
 
 # ---------------------------------------------------------------------------
-# Minimal Indigo mock — must be in place before importing plugin.py
+# The plugin module, as tests/conftest.py loaded it
 # ---------------------------------------------------------------------------
-
-indigo_mock = types.ModuleType("indigo")
-
-# Exceptions and basic types
-indigo_mock.PluginBase       = object
-indigo_mock.Dict             = dict
-indigo_mock.List             = list
-indigo_mock.Server           = MagicMock()
-indigo_mock.server           = MagicMock()
-indigo_mock.server.version   = "2025.1"
-indigo_mock.server.apiVersion = "3.0"
-
-# Device action constants
-kDeviceAction = MagicMock()
-kDeviceAction.TurnOn        = "TurnOn"
-kDeviceAction.TurnOff       = "TurnOff"
-kDeviceAction.Toggle        = "Toggle"
-kDeviceAction.RequestStatus = "RequestStatus"
-indigo_mock.kDeviceAction   = kDeviceAction
-
-indigo_mock.devices   = MagicMock()
-indigo_mock.variables = MagicMock()
-indigo_mock.variable  = MagicMock()
-indigo_mock.trigger   = MagicMock()
-
-sys.modules["indigo"] = indigo_mock
-
-# ---------------------------------------------------------------------------
-# Import module-level constants only (avoid Plugin() instantiation)
-# ---------------------------------------------------------------------------
-
-import importlib.util, os
-
-# plugin.py lives in the bundle; this file lives in repo-root tests/
-_REPO_ROOT   = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_plugin_path = os.path.join(_REPO_ROOT, "ShellyDirect.indigoPlugin",
-                            "Contents", "Server Plugin", "plugin.py")
-
-_spec   = importlib.util.spec_from_file_location("plugin", _plugin_path)
-_module = importlib.util.module_from_spec(_spec)
-sys.modules["plugin"] = _module
-
-# indigo is already in sys.modules as our mock — exec_module will pick it up
-try:
-    _spec.loader.exec_module(_module)
-except Exception:
-    pass  # Plugin() __init__ fails without full Indigo — constants are still defined
+# This file once built its own indigo stub, put it in sys.modules over the
+# conftest's, executed plugin.py a second time and swallowed any exception
+# from that. Two plugin modules then ran side by side with two different
+# indigos, a fault at import was hidden, and its plain-MagicMock stub broke
+# under pytest 9.2's monkeypatch undo. It now uses the one module every other
+# test uses, which conftest has already checked.
+from conftest import _plugin as _module  # noqa: E402
 
 APP_INFO     = _module.APP_INFO
 RGBW_EFFECTS = _module.RGBW_EFFECTS
@@ -275,7 +234,7 @@ class TestIPValidation(unittest.TestCase):
 class TestSanitiseVarName(unittest.TestCase):
 
     def test_spaces_become_underscores(self):
-        self.assertEqual(_sanitise_var_name("Garage Door"), "garage_door")
+        self.assertEqual(_sanitise_var_name("Side Gate"), "side_gate")
 
     def test_special_chars_removed(self):
         # Trailing ! becomes _ then is stripped by .strip("_")

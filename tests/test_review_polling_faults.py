@@ -256,7 +256,7 @@ def _relay_host(plugin_mod):
 
 def test_relay_status_writes_watts_and_energy_with_units(plugin_mod):
     host = _relay_host(plugin_mod)
-    dev  = FakeDev(1, "Washer", props={"has_pm": True})
+    dev  = FakeDev(1, "Toaster", props={"has_pm": True})
     plugin_mod.Plugin._apply_relay_status(host, dev, {
         "output": True, "apower": 1834.2, "voltage": 241.0, "current": 7.6,
         "aenergy": {"total": 98765.4}})
@@ -268,7 +268,7 @@ def test_relay_status_writes_watts_and_energy_with_units(plugin_mod):
 
 def test_relay_status_without_aenergy_does_not_touch_energy(plugin_mod):
     host = _relay_host(plugin_mod)
-    dev  = FakeDev(1, "Washer", props={"has_pm": True},
+    dev  = FakeDev(1, "Toaster", props={"has_pm": True},
                    states={"energyKwhToday": 1.234, "onOffState": True})
     plugin_mod.Plugin._apply_relay_status(host, dev, {"output": True, "apower": 5.0})
     assert dev.states["energyKwhToday"] == 1.234
@@ -280,7 +280,7 @@ def test_marking_a_device_offline_flips_deviceOnline(plugin_mod):
     fired = []
     host  = types.SimpleNamespace(_offline_batch=[],
                                   _fire_trigger=lambda *a, **k: fired.append(a))
-    dev   = FakeDev(1, "Washer", states={"deviceOnline": True, "powerWatts": 1834.2})
+    dev   = FakeDev(1, "Toaster", states={"deviceOnline": True, "powerWatts": 1834.2})
     plugin_mod.Plugin._mark_offline(host, dev, "timed out")
     assert dev.states["deviceOnline"] is False
     assert fired and fired[0][0] == "deviceWentOffline"
@@ -341,7 +341,7 @@ def _fail_host(unconfirmed):
 
 def test_first_failure_after_a_start_marks_the_device_offline_at_once(plugin_mod):
     host, offline = _fail_host({1})
-    dev = FakeDev(1, "Washer")
+    dev = FakeDev(1, "Toaster")
     plugin_mod.Plugin._poll_failed(host, dev, "timed out")
     assert offline == [(1, "timed out")]
     assert host.fail_count[1] == 1, "the back-off count itself is unchanged"
@@ -350,7 +350,7 @@ def test_first_failure_after_a_start_marks_the_device_offline_at_once(plugin_mod
 def test_a_device_that_has_answered_still_gets_three_strikes(plugin_mod):
     """Mid-cycle Wi-Fi blips must not flip deviceOnline on one lost poll."""
     host, offline = _fail_host(set())
-    dev = FakeDev(1, "Washer")
+    dev = FakeDev(1, "Toaster")
     plugin_mod.Plugin._poll_failed(host, dev, "timed out")
     plugin_mod.Plugin._poll_failed(host, dev, "timed out")
     assert offline == []
@@ -362,7 +362,7 @@ def test_a_successful_read_confirms_the_device(plugin_mod):
     host = types.SimpleNamespace(
         last_seen={}, fail_count={}, _mac_verified={}, webhook_repair_fails={},
         _unconfirmed={1}, _note_back_online=lambda *a, **k: None)
-    dev = FakeDev(1, "Washer", states={"deviceOnline": True})
+    dev = FakeDev(1, "Toaster", states={"deviceOnline": True})
     plugin_mod.Plugin._mark_online(host, dev)
     assert host._unconfirmed == set()
 
@@ -371,6 +371,6 @@ def test_going_offline_does_not_zero_power(plugin_mod):
     """ApplianceMonitor keeps using the last watts while a cycle is running and
     the meter is offline; a 0 here would end a wash on a Wi-Fi blip."""
     host = types.SimpleNamespace(_offline_batch=[], _fire_trigger=lambda *a, **k: None)
-    dev  = FakeDev(1, "Washer", states={"deviceOnline": True, "powerWatts": 1834.2})
+    dev  = FakeDev(1, "Toaster", states={"deviceOnline": True, "powerWatts": 1834.2})
     plugin_mod.Plugin._mark_offline(host, dev, "timed out")
     assert dev.states["powerWatts"] == 1834.2

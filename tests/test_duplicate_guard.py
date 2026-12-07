@@ -40,8 +40,8 @@ def _detect(plugin_mod, devices):
 
 def test_same_mac_same_channel_flags_higher_id(plugin_mod):
     """The exact bug: two records, identical MAC + channel -> one is a duplicate."""
-    keeper = FakeDev(100, "Dehumidifier Plug", mac="AABBCC000012", ip="192.168.1.206")
-    dupe   = FakeDev(200, "Dream Router Plug", mac="AABBCC000012", ip="192.168.1.206")
+    keeper = FakeDev(100, "Fan Plug", mac="AABBCC000012", ip="192.168.1.206")
+    dupe   = FakeDev(200, "Printer Plug", mac="AABBCC000012", ip="192.168.1.206")
     dup_ids, collisions = _detect(plugin_mod, [dupe, keeper])  # unsorted input
     assert dup_ids == {200}                       # higher id is the loser
     assert len(collisions) == 1
@@ -53,8 +53,8 @@ def test_same_mac_same_channel_flags_higher_id(plugin_mod):
 
 def test_multi_channel_same_mac_not_flagged(plugin_mod):
     """A 2-channel relay shares a MAC across channels — legitimate, not a duplicate."""
-    ch0 = FakeDev(100, "Relay Ch1", mac="AABBCCDDEEFF", channel="0")
-    ch1 = FakeDev(101, "Relay Ch2", mac="AABBCCDDEEFF", channel="1")
+    ch0 = FakeDev(100, "Relay Ch1", mac="AABBCC0000E1", channel="0")
+    ch1 = FakeDev(101, "Relay Ch2", mac="AABBCC0000E1", channel="1")
     dup_ids, collisions = _detect(plugin_mod, [ch0, ch1])
     assert dup_ids == set()
     assert collisions == []
@@ -70,8 +70,8 @@ def test_blu_devices_sharing_gateway_ip_not_flagged(plugin_mod):
 
 
 def test_distinct_devices_none_flagged(plugin_mod):
-    a = FakeDev(100, "Plug A", mac="AAAAAAAAAAAA", ip="192.168.1.10")
-    b = FakeDev(101, "Plug B", mac="BBBBBBBBBBBB", ip="192.168.1.11")
+    a = FakeDev(100, "Plug A", mac="AABBCC0000E2", ip="192.168.1.10")
+    b = FakeDev(101, "Plug B", mac="AABBCC0000E3", ip="192.168.1.11")
     dup_ids, collisions = _detect(plugin_mod, [a, b])
     assert dup_ids == set()
     assert collisions == []

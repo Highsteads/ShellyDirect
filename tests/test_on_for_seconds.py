@@ -84,7 +84,7 @@ def test_a_missing_seconds_prop_uses_the_dialog_default_of_one(rig, monkeypatch)
 @pytest.mark.parametrize("lock", [True, "true"])
 def test_lock_off_refuses_and_sends_nothing(rig, monkeypatch, lock):
     wire = rig.wire({"Switch.Set": [OK]})
-    dev = Dev(name="Network Cupboard Plug", props={"lock_off": lock})
+    dev = Dev(name="Aquarium Plug", props={"lock_off": lock})
     _run(rig, monkeypatch, dev)
     assert wire.sent() == []
     assert dev.written == {}

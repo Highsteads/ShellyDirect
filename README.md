@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.5.13 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.5.14 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -55,6 +55,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.5.14** — A Mac sleep in the middle of a round of polling no longer marks plugs offline. A Bluetooth gateway that refuses a webhook gets one warning, not a false "created" line. If the listener cannot start, the Event Log gives the real reason.
 
 **v4.5.13** — The Configure dialog checks the server address, the webhook port, the battery silence limit and the price limits before it saves. Saving a device's settings unchanged no longer restarts the device. The price light puts a ring back after ten minutes without a known price. **Discover Shelly Devices** lists a Shelly that has a password and asks you to add it by its address, where it used to guess the type.
 

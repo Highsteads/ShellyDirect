@@ -205,12 +205,12 @@ def _presence_host(plugin_mod, monkeypatch):
 
 def test_several_devices_dropping_together_make_one_line(plugin_mod, monkeypatch):
     host, logged = _presence_host(plugin_mod, monkeypatch)
-    host._offline_batch = [(1000, n, "no route") for n in ("Speaker Left", "Speaker Right", "Lamp", "Radio")]
+    host._offline_batch = [(1000, n, "no route") for n in ("Fan Left", "Fan Right", "Lamp", "Radio")]
     plugin_mod.Plugin._flush_presence(host, 1000 + 181)
     warnings = [m for lv, m in logged.lines if lv == "WARNING"]
     assert len(warnings) == 1
     assert warnings[0].startswith("Four Shelly devices stopped answering")
-    assert "Speaker Left, Speaker Right, Lamp and Radio" in warnings[0]
+    assert "Fan Left, Fan Right, Lamp and Radio" in warnings[0]
     _plain_english(warnings[0])
     assert host.fired == ["manyDevicesOffline"]
 
@@ -272,7 +272,7 @@ def test_apply_sends_one_setconfig_with_the_changes(plugin_mod, monkeypatch):
         sent.append(json.loads(params["config"]))
         return FakeResp({"restart_required": False})
 
-    dev = FakeDev(1, "Fire", props={"manage_switch_settings": True, "auto_off_minutes": "120"})
+    dev = FakeDev(1, "Heater", props={"manage_switch_settings": True, "auto_off_minutes": "120"})
     host = types.SimpleNamespace(_rget=_rget, _target_ip=lambda d, **_k: "192.168.1.5",
                                  _pref_int=plugin_mod.Plugin._pref_int)
     changes = plugin_mod.Plugin._apply_switch_settings(host, dev)
@@ -379,13 +379,13 @@ def test_firmware_is_offered_once_per_physical_shelly(plugin_mod, monkeypatch):
 GATEWAY_COMPONENTS = [
     {"key": "bthomedevice:200", "status": {"id": 200, "rssi": -71, "battery": 98,
                                            "last_updated_ts": 1790460000},
-     "config": {"id": 200, "addr": "7c:c6:b6:00:00:01", "name": "Porch H&T"}},
+     "config": {"id": 200, "addr": "aa:bb:cc:00:00:e5", "name": "Porch H&T"}},
     {"key": "bthomesensor:201", "status": {"id": 201, "value": 98},
-     "config": {"id": 201, "addr": "7c:c6:b6:00:00:01", "obj_id": 1, "idx": 0}},
+     "config": {"id": 201, "addr": "aa:bb:cc:00:00:e5", "obj_id": 1, "idx": 0}},
     {"key": "bthomesensor:202", "status": {"id": 202, "value": 12.4},
-     "config": {"id": 202, "addr": "7c:c6:b6:00:00:01", "obj_id": 69, "idx": 0}},
+     "config": {"id": 202, "addr": "aa:bb:cc:00:00:e5", "obj_id": 69, "idx": 0}},
     {"key": "bthomesensor:203", "status": {"id": 203, "value": 81},
-     "config": {"id": 203, "addr": "7c:c6:b6:00:00:01", "obj_id": 46, "idx": 0}},
+     "config": {"id": 203, "addr": "aa:bb:cc:00:00:e5", "obj_id": 46, "idx": 0}},
     {"key": "bthomedevice:210", "status": {"id": 210}, "config": {"id": 210, "addr": "aa:bb:cc:00:00:02"}},
     {"key": "bthomesensor:211", "status": {"id": 211, "value": True},
      "config": {"id": 211, "addr": "aa:bb:cc:00:00:02", "obj_id": 45, "idx": 0}},
@@ -460,7 +460,7 @@ def test_an_unpaired_id_says_how_to_find_the_right_one(plugin_mod, monkeypatch):
 # ── a gateway child never claims its gateway's address ───────────────────────
 
 def test_a_blu_sensor_does_not_clash_with_its_gateway(plugin_mod, monkeypatch):
-    gw = FakeDev(1, "Garage Mini", ip="192.168.1.26", props={"mac_address": "AABBCC000001"})
+    gw = FakeDev(1, "Gate Mini", ip="192.168.1.26", props={"mac_address": "AABBCC000001"})
     monkeypatch.setattr(plugin_mod.indigo.devices, "iter", lambda *a, **k: [gw], raising=False)
     clash = plugin_mod.Plugin._address_clash(types.SimpleNamespace(), "192.168.1.26",
                                              {"channel_id": "0"}, "shellyBluSensor", 99)
@@ -468,7 +468,7 @@ def test_a_blu_sensor_does_not_clash_with_its_gateway(plugin_mod, monkeypatch):
 
 
 def test_a_blu_sensor_is_never_a_duplicate_of_its_gateway(plugin_mod, monkeypatch):
-    gw = FakeDev(1, "Garage Mini", ip="192.168.1.26", props={"mac_address": "AABBCC000001"})
+    gw = FakeDev(1, "Gate Mini", ip="192.168.1.26", props={"mac_address": "AABBCC000001"})
     sensor = FakeDev(2, "Porch", type_id="shellyBluSensor", ip="192.168.1.26")
     monkeypatch.setattr(plugin_mod.indigo.devices, "iter", lambda *a, **k: [gw, sensor],
                         raising=False)
@@ -493,7 +493,7 @@ def test_the_menu_ticks_every_plug_with_a_ring_and_says_so(plugin_mod, monkeypat
     monkeypatch.setattr(plugin_mod, "log", logged)
     lamp = FakeDev(1, "Lamp")
     tv = FakeDev(2, "TV")
-    garage = FakeDev(3, "Garage")
+    garage = FakeDev(3, "Gate")
     already = FakeDev(4, "Kettle", props={"price_light": True})
     monkeypatch.setattr(plugin_mod.indigo.devices, "iter",
                         lambda *a, **k: [lamp, tv, garage, already], raising=False)
@@ -507,7 +507,7 @@ def test_the_menu_ticks_every_plug_with_a_ring_and_says_so(plugin_mod, monkeypat
     assert lamp.pluginProps["price_light"] is True and tv.pluginProps["price_light"] is True
     assert "price_light" not in garage.pluginProps
     assert logged.lines == [("INFO", "The LED ring now shows the electricity price on two "
-                                     "plugs: Lamp and TV. Garage has no LED ring.")]
+                                     "plugs: Lamp and TV. Gate has no LED ring.")]
     _plain_english(logged.lines[0][1])
     assert host._price_checked == 0.0
 
@@ -515,14 +515,14 @@ def test_the_menu_ticks_every_plug_with_a_ring_and_says_so(plugin_mod, monkeypat
 def test_a_plug_that_cannot_be_asked_is_ticked_not_written_off(plugin_mod, monkeypatch):
     logged = _Log()
     monkeypatch.setattr(plugin_mod, "log", logged)
-    washer = FakeDev(5, "Washer")
+    washer = FakeDev(5, "Toaster")
     monkeypatch.setattr(plugin_mod.indigo.devices, "iter", lambda *a, **k: [washer], raising=False)
     host = types.SimpleNamespace(price_light_enabled=True, _price_checked=99.0,
                                  _props_lock=threading.RLock(), _device_components=lambda ip: None)
     host._update_props = plugin_mod.Plugin._update_props.__get__(host)
     plugin_mod.Plugin._set_price_light_all(host, True)
     assert washer.pluginProps["price_light"] is True
-    assert "Washer could not be reached, so it shows the price when back if it has a ring." in logged.lines[0][1]
+    assert "Toaster could not be reached, so it shows the price when back if it has a ring." in logged.lines[0][1]
 
 
 def test_none_in_the_source_menus_means_no_source(plugin_mod):

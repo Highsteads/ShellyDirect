@@ -285,7 +285,7 @@ def _accept_host(plugin_mod, monkeypatch, answering, advertised=None):
 
 
 def test_a_replaced_shelly_is_accepted(plugin_mod, monkeypatch, devices):
-    dev = FakeDev(1, "Garage Plug", props={"mac_address": "AABBCC000001"})
+    dev = FakeDev(1, "Porch Plug", props={"mac_address": "AABBCC000001"})
     devices[1] = dev
     host, logged = _accept_host(plugin_mod, monkeypatch, "aa:bb:cc:00:00:09")
     host._identity_bad[1] = "AABBCC000009"
@@ -294,11 +294,11 @@ def test_a_replaced_shelly_is_accepted(plugin_mod, monkeypatch, devices):
     assert dev.pluginProps["mac_address"] == "AABBCC000009"
     assert host._identity_bad == {} and host._identity_warned == set()
     assert host.last_polled == {1: 0}
-    assert logged.lines == [("INFO", "Accepted the replaced Shelly for Garage Plug (now AABBCC000009).")]
+    assert logged.lines == [("INFO", "Accepted the replaced Shelly for Porch Plug (now AABBCC000009).")]
 
 
 def test_a_moved_shelly_is_not_accepted(plugin_mod, monkeypatch, devices):
-    dev = FakeDev(1, "Garage Plug", props={"mac_address": "AABBCC000001"})
+    dev = FakeDev(1, "Porch Plug", props={"mac_address": "AABBCC000001"})
     devices[1] = dev
     host, logged = _accept_host(plugin_mod, monkeypatch, "AABBCC000009",
                                 advertised={"AABBCC000001": "192.168.1.44"})
@@ -309,7 +309,7 @@ def test_a_moved_shelly_is_not_accepted(plugin_mod, monkeypatch, devices):
 
 
 def test_a_new_shelly_that_does_not_answer_is_not_accepted(plugin_mod, monkeypatch, devices):
-    dev = FakeDev(1, "Garage Plug", props={"mac_address": "AABBCC000001"})
+    dev = FakeDev(1, "Porch Plug", props={"mac_address": "AABBCC000001"})
     devices[1] = dev
     host, logged = _accept_host(plugin_mod, monkeypatch, "")
     host._identity_bad[1] = "AABBCC000009"

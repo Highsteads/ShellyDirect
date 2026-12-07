@@ -1,0 +1,12 @@
+# Tools the tests and the lint need, for CI and for a local run. Not shipped:
+# the bundle's own requirements.txt says what Indigo must install, and this
+# file sits at the repo root, outside the .indigoPlugin, on purpose.
+# Ranges, not open-ended, so a new major release cannot turn CI red without a
+# change here. Raise the upper bound by hand once a run on the new release is
+# green (pytest 9.2's monkeypatch undo was such a change: see
+# tests/test_harness_patch_restore.py).
+pytest>=9.0,<10
+ruff>=0.15,<0.18
+# requests is left out of the bundle's requirements.txt because Indigo ships
+# it. A bare Python on a CI runner does not, so it is added here.
+requests>=2.32,<3

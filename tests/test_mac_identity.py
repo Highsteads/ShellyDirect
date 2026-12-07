@@ -165,7 +165,7 @@ def test_renamed_gen2_record_yields_nothing_and_that_is_fine(plugin_mod):
     # Every Gen2+ device advertises twice — once under the user's name with no
     # MAC anywhere, once under its default name. The second one carries it.
     props = {b"gen": b"2", b"app": b"PlusPlugUK", b"ver": b"1.7.5"}
-    assert plugin_mod.mac_from_mdns("Lounge Speaker Plug._shelly._tcp.local.",
+    assert plugin_mod.mac_from_mdns("Desk Lamp Plug._shelly._tcp.local.",
                                     props) == ""
 
 
@@ -247,7 +247,7 @@ def test_mismatch_then_found_elsewhere_self_heals(plugin_mod, logged, monkeypatc
 
 def test_relocation_confirms_before_rewriting_props(plugin_mod, logged):
     # mDNS says the MAC is at .120 but something else answers there — refuse.
-    p = make_plugin(plugin_mod, macs_at={"192.168.1.220": "AAAAAAAAAAAA"})
+    p = make_plugin(plugin_mod, macs_at={"192.168.1.220": "AABBCC0000E2"})
     dev = FakeDev(mac="AABBCC000002", ip="192.168.1.218")
     p._mdns_note("AABBCC000002", "192.168.1.220")
     p._identity_bad[dev.id] = "AABBCC000011"

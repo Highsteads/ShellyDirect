@@ -7,6 +7,16 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.14 — 7 December 2026
+
+Mostly a tidy of the tests, with a handful of small fixes from the 4.5.11 audit.
+
+A Mac sleep that falls in the middle of a round of polling is now seen as a gap, so plugs are not marked offline for it. A request that drips in a byte at a time is dropped after twenty seconds. If the listener cannot start, the Event Log gives the real reason, and says "port in use" only when that is the cause. Switch settings are still put back, and duplicate devices still warned about, while the listener is down.
+
+A Bluetooth gateway that refuses a webhook now gets one warning, where it used to get a line saying the webhook was created. The repair gives up after three refusals. A webhook address the plugin cannot parse is left alone. A change made at the switch just after an Indigo command is less likely to fire the Switched Outside Indigo trigger twice.
+
+For anyone working on the plugin: the tests no longer read the secrets file on the Mac they run on, the test tools are pinned in requirements-dev.txt, and GitHub runs the suite in three time zones.
+
 ## 4.5.13 — 7 December 2026
 
 The Configure dialog now checks every field before it saves. It refuses a server address that is not four numbers or a plain host name, a webhook port outside 1024 to 65535, a battery silence limit below one hour, and price limits that are not numbers or where Peak Above is lower than Cheap Below. A blank field still means the default, and a field you cannot see never stops a save. This matters more than it did, because since 4.5.11 a changed server address re-points every Shelly's webhooks at once.

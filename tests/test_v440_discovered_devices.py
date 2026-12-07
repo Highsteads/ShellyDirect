@@ -333,7 +333,7 @@ def test_create_for_one_chosen_shelly(world, monkeypatch):
 def test_create_refuses_a_shelly_now_answering_as_another_mac(world, monkeypatch):
     p, _, created, logged = world
     _probe_all(p)
-    monkeypatch.setitem(SHELLYS, "192.168.1.40", dict(SHELLYS["192.168.1.40"], mac="FFEEDD000001"))
+    monkeypatch.setitem(SHELLYS, "192.168.1.40", dict(SHELLYS["192.168.1.40"], mac="AABBCC0000E4"))
     p._create_discovered_thread([e for e in p._discovered_entries()
                                  if e["mac"] == "AABBCC000040"], {"shellyRelay"})
     assert created == []
