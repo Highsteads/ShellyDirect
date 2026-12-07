@@ -3,13 +3,14 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7)
-# Date:        07-12-2026 21:05
-# Version:     4.5.7
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8)
+# Date:        07-12-2026 21:22
+# Version:     4.5.8
 #
 # Release history: docs/changelog.md in the repository.
 
 import concurrent.futures
+import contextlib
 import csv
 import errno
 import http.client
@@ -809,6 +810,121 @@ def reads_offline(dev):
     return online is not None and as_bool(online, True) is False
 
 
+# Lock Off (lock_off) reads as NOT locked only when it is plainly off: missing,
+# None, blank, False, 0, or one of these words. Anything else locks, so a value
+# the plugin does not recognise fails safe (no switch-off) rather than open.
+_LOCK_OFF_FALSE_WORDS = frozenset(("false", "0", "no", "off", "f"))
+
+
+def is_locked(dev):
+    """Whether Lock Off is set on this device: True unless the stored value is
+    plainly false (see _LOCK_OFF_FALSE_WORDS)."""
+    try:
+        value = dev.pluginProps.get("lock_off")
+    except Exception:
+        return True                 # props unreadable: fail safe
+    if value is None or value is False:
+        return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value != 0
+    if isinstance(value, str):
+        text = value.strip().lower()
+        return not (text == "" or text in _LOCK_OFF_FALSE_WORDS)
+    return True
+
+
+def device_action_words(device_action):
+    """An Indigo device action's name as the user sees it, for log lines."""
+    kinds = indigo.kDeviceAction
+    for attr, words in (("TurnOn", "Turn On"), ("TurnOff", "Turn Off"),
+                        ("Toggle", "Toggle"), ("SetBrightness", "Set Brightness"),
+                        ("BrightenBy", "Brighten By"), ("DimBy", "Dim By")):
+        if device_action == getattr(kinds, attr, object()):
+            return words
+    return "The command"
+
+
+def field_shown(plugin, raw):
+    """An action field as quoted in an error: the text as saved and, when it
+    held %%...%% markup, what that markup was filled in as."""
+    shown = ascii(raw)[:40]
+    if isinstance(raw, str) and "%%" in raw:
+        filled = action_field_text(plugin, raw)
+        if filled is not raw:
+            shown += f" (filled in as {ascii(filled)[:40]})"
+    return shown
+
+
+def relay_change_is_new(plugin, dev, on_state, forced=False):
+    """Record a switch change about to be applied, and say whether it is
+    news. The live link and a poll can both apply one change: the poll's
+    copy of the device was read before the link wrote the new state, so
+    both see it move. The second sees that the same change was applied
+    less than RELAY_REPORT_WINDOW ago, with no Indigo command sent since,
+    and its log line and trigger are skipped. The lock covers the dict
+    only, never an Indigo or network call."""
+    lock = getattr(plugin, "_relay_change_lock", None)
+    if lock is None:
+        return True
+    now = time.monotonic()
+    with lock:
+        last = plugin._relay_changes.get(dev.id)
+        plugin._relay_changes[dev.id] = (on_state, now)
+    if forced or last is None or last[0] != on_state:
+        return True
+    if (now - last[1]) >= RELAY_REPORT_WINDOW:
+        return True
+    # An Indigo command since then may have moved it back, so a change to
+    # the same state is a new one.
+    ip   = dev.pluginProps.get("ip_address", "").strip()
+    chan = Plugin._pref_int(dev.pluginProps, "channel_id", 0)
+    sent = (getattr(plugin, "_switch_cmd_at", None) or {}).get((ip, chan))
+    return sent is not None and sent >= last[1]
+
+
+def reading_gap_note(plugin, dev):
+    """' (...)' when this reading is the first for a while, so a change it
+    shows may have happened at any time since: the first reading since the
+    plugin started, or one after the device was away or the tick stalled.
+    '' for a reading at the device's normal pace."""
+    if dev.id in getattr(plugin, "_unconfirmed", ()):
+        return " (found on the first reading since the plugin started)"
+    last = getattr(plugin, "last_seen", {}).get(dev.id)
+    if last is None:
+        return ""
+    pace = max(Plugin._pref_int(dev.pluginProps, "poll_interval", 30), LINK_POLL_INTERVAL)
+    age  = time.time() - last
+    if age <= pace + READING_GAP_SECS and dev.states.get("deviceOnline", True):
+        return ""
+    minutes = max(1, int(round(age / 60)))
+    return (f" (found on the first reading for {count_words(minutes, 'minute')},"
+            f" so it may have happened at any time in that gap)")
+
+
+def poll_error(plugin, dev, label, exc):
+    """A poll that failed for a reason other than the network (an HTTP
+    error answer, a reply that is not JSON, a plugin fault). Warned once
+    per device and wording, then quiet (debug) until it clears or changes;
+    _mark_online says once that it has cleared. It used to warn on every
+    poll for as long as it lasted. Counted as a failed poll either way."""
+    text     = f"{label}: {exc}"
+    problems = getattr(plugin, "_poll_problem", None)
+    if problems is None or problems.get(dev.id) != text:
+        if problems is not None:
+            problems[dev.id] = text
+        log(f'[{dev.name}] {text}', level="WARNING")
+    else:
+        plugin.logger.debug(f'[{dev.name}] {text} (still)')
+    plugin._poll_failed(dev, text)
+
+
+def presence_guard(plugin):
+    """The lock for the two presence batches (a plain no-op when a test
+    host has none). Held for list work only, never an Indigo call."""
+    lock = getattr(plugin, "_presence_lock", None)
+    return lock if lock is not None else contextlib.nullcontext()
+
+
 def once_if_offline(dev):
     """Extra arguments for a command to this device: none for a device that
     reads online, so a healthy command is sent exactly as before, and
@@ -930,7 +1046,7 @@ def action_levels(plugin, action, type_id):
         raw   = action.props.get(field, default)
         value = action_level_value(action_field_text(plugin, raw))
         if value is None:
-            return None, (f"{label} is {ascii(raw)[:40]}, and it must be a whole "
+            return None, (f"{label} is {field_shown(plugin, raw)}, and it must be a whole "
                           f"number from {low} to {high}")
         levels[field] = max(low, min(high, value))
     return levels, ""
@@ -1168,6 +1284,24 @@ LINK_APPLY_INTERVAL   = 30     # pushed power readings are written at most this 
                                # the old poll pace, so SQL Logger gets no more rows than before
 LINK_BACKOFF          = (5, 120)
 LINK_SRC              = "indigo-shellydirect"
+# One switch change can reach _apply_relay_status from the live link and from
+# a poll that read the device a moment earlier. A second report of the same
+# change inside this window, with no Indigo command in between, is the same
+# change seen twice: its log line and trigger are not repeated.
+RELAY_REPORT_WINDOW   = 60
+# Instantaneous readings written with a pushed switch change only when that
+# frame itself carries them (the merged copy holds the reading from before).
+LINK_FRAME_ONLY       = ("apower", "voltage", "current")
+# The tick runs every 10 s. When it has not run for this long (the Mac slept,
+# or the plugin thread stalled) nothing has been heard from any device in the
+# meantime because nothing was listening: each device gets a fresh poll before
+# its silence is judged.
+TICK_GAP_SECS         = 120
+# A reading this much older than the device's poll pace is "after a gap".
+READING_GAP_SECS      = 300
+# Shelly.GetDeviceInfo: a generation that could not be read is asked again
+# after this long, not after the six hours a real answer is kept.
+GEN_UNKNOWN_SECS      = 60
 _LINK_NOISE           = ('"ble.scan_result"', '"ble.scan_result_raw"')
 
 # Which status components belong to which device type (channel formatted in).
@@ -1997,6 +2131,12 @@ class Plugin(indigo.PluginBase):
         self._offline_batch    = []   # [(ts, name, reason)] waiting to be reported
         self._online_batch     = []   # [(ts, name, how)]
         self._switch_changed   = {}   # {dev_id: True} a webhook saw the switch move
+        self._presence_lock    = threading.Lock()   # the two batches above, nothing else
+        self._relay_change_lock = threading.Lock()  # _relay_changes only, never an Indigo call
+        self._relay_changes    = {}   # {dev_id: (on, monotonic ts)} last switch change applied
+        self._poll_problem     = {}   # {dev_id: text} poll error already warned about
+        self._tick_last        = 0.0  # time of the last tick (gap detection)
+        self._ticks_resumed_at = 0.0  # time the tick came back after a gap
         self._led_applied      = {}   # {dev_id: price band shown on its ring}
         self._price_checked    = 0.0
         self._price_band       = None
@@ -2028,7 +2168,7 @@ class Plugin(indigo.PluginBase):
         self._create_lock      = threading.Lock()   # one Create Indigo Devices run at a time
 
         # ── v4.4.0 Gen 4 input states (Modbus read-only) ────────────────────
-        self._gen_cache        = {}   # {ip: (ts, gen int or None)}
+        self._gen_cache        = {}   # {ip: (ts, gen int or None, MAC that answered)}
         self._input_cfg        = {}   # {(ip, input_id): (ts, Input.GetConfig dict)}
         self._modbus_cfg       = {}   # {ip: (ts, Modbus enabled bool)}
         self._modbus_backoff   = {}   # {ip: ts of the last failed Modbus read}
@@ -2413,11 +2553,24 @@ class Plugin(indigo.PluginBase):
                 self._poll_device(dev)
                 return
 
+            # Indigo sends a dimmer's brightness actions here, the only
+            # device-action callback it calls: actionControlDimmer is the
+            # plugin's own handler for them, with Lock Off, the one try for
+            # an offline device and the missing-address line. On, off and
+            # toggle are not routed, so they work exactly as before.
+            if type_id in LIGHT_TYPES and action.deviceAction in (
+                    indigo.kDeviceAction.SetBrightness,
+                    indigo.kDeviceAction.BrightenBy,
+                    indigo.kDeviceAction.DimBy):
+                self.actionControlDimmer(action, dev)
+                return
+
             ip = self._command_ip(dev)
             if ip is None:
                 return
             if not ip:
-                log(f'[{dev.name}] No IP address configured', level="ERROR")
+                log(f'[{dev.name}] {device_action_words(action.deviceAction)} not sent: '
+                    f'no IP address configured', level="ERROR")
                 return
 
             # REPLY_LOST: the reply was lost and _switch_set has already said
@@ -2432,7 +2585,7 @@ class Plugin(indigo.PluginBase):
                     log(f'failed to send on to "{dev.name}"', level="ERROR")
 
             elif action.deviceAction == indigo.kDeviceAction.TurnOff:
-                if as_bool(dev.pluginProps.get("lock_off"), False):
+                if is_locked(dev):
                     log(f'[{dev.name}] Turn Off blocked - device is locked', level="WARNING")
                     return
                 sent = self._set_output(dev, ip, False)
@@ -2444,7 +2597,7 @@ class Plugin(indigo.PluginBase):
 
             elif action.deviceAction == indigo.kDeviceAction.Toggle:
                 new_state = not dev.onState
-                if new_state is False and as_bool(dev.pluginProps.get("lock_off"), False):
+                if new_state is False and is_locked(dev):
                     log(f'[{dev.name}] Toggle to Off blocked - device is locked', level="WARNING")
                     return
                 sent = self._set_output(dev, ip, new_state)
@@ -2469,11 +2622,12 @@ class Plugin(indigo.PluginBase):
             if ip is None:
                 return
             if not ip:
-                log(f'[{dev.name}] No IP address configured', level="ERROR")
+                log(f'[{dev.name}] {device_action_words(action.deviceAction)} not sent: '
+                    f'no IP address configured', level="ERROR")
                 return
 
             channel_id = self._pref_int(dev.pluginProps, "channel_id", 0)
-            locked     = as_bool(dev.pluginProps.get("lock_off"), False)
+            locked     = is_locked(dev)
             once       = once_if_offline(dev)
             # v3.12: RGBW devices in rgb/rgbw profile don't answer Light.Set
             component = ("Light" if dev.deviceTypeId != "shellyRGBW"
@@ -2569,7 +2723,7 @@ class Plugin(indigo.PluginBase):
                 return
             # The Shelly switches the relay off again when the time is up, and
             # that is a switch-off Lock Off exists to stop (as for Turn Off).
-            if as_bool(dev.pluginProps.get("lock_off"), False):
+            if is_locked(dev):
                 log(f'[{dev.name}] Turn On For N Seconds blocked - device is locked, '
                     f'and this action switches it off again', level="WARNING")
                 return
@@ -2577,7 +2731,7 @@ class Plugin(indigo.PluginBase):
             seconds = on_for_seconds_value(action_field_text(self, raw))
             if seconds is None:
                 log(f'[{dev.name}] Turn On For N Seconds not sent: Seconds is '
-                    f'{ascii(raw)[:40]}, and it must be a number greater than zero',
+                    f'{field_shown(self, raw)}, and it must be a number greater than zero',
                     level="ERROR")
                 return
             ip      = self._command_ip(dev, f"On for {seconds} seconds")
@@ -2585,7 +2739,8 @@ class Plugin(indigo.PluginBase):
             if ip is None:
                 return
             if not ip:
-                log(f'[{dev.name}] No IP for on_for_seconds', level="ERROR")
+                log(f'[{dev.name}] Turn On For N Seconds not sent: no IP address '
+                    f'configured', level="ERROR")
                 return
             sent = self._switch_set(ip, chan, True, dev.name, toggle_after=seconds,
                                     **once_if_offline(dev))
@@ -2672,7 +2827,7 @@ class Plugin(indigo.PluginBase):
                 return
             brightness = levels["brightness"]
             # Brightness 0 turns the light off, which Lock Off exists to stop.
-            if brightness == 0 and as_bool(dev.pluginProps.get("lock_off"), False):
+            if brightness == 0 and is_locked(dev):
                 log(f'[{dev.name}] Brightness 0 blocked - device is locked', level="WARNING")
                 return
             ip         = self._command_ip(dev, f"Set brightness {brightness}%")
@@ -2778,6 +2933,7 @@ class Plugin(indigo.PluginBase):
                         self.energy_data.setdefault("__meta__", {})["last_date"] = today_str
 
                 now = time.time()
+                self._note_tick(now)
 
                 # Webhook health check every 6 hours
                 if (now - self.last_webhook_check) >= 21600:
@@ -5142,7 +5298,7 @@ class Plugin(indigo.PluginBase):
             return "one of its own timers was running when the update started"
         if not was:
             try:
-                locked = any(as_bool(d.pluginProps.get("lock_off"), False)
+                locked = any(is_locked(d)
                              and self._pref_int(d.pluginProps, "channel_id", 0) == sid
                              for d in self._box_devices(ip))
             except Exception as exc:
@@ -5491,38 +5647,49 @@ class Plugin(indigo.PluginBase):
         kv, extra = [], {}
         for obj_id, value, _cid in readings:
             name = names.get(obj_id, f"object{obj_id}")
-            if name == "temperature":
-                kv.append({"key": "temperature", "value": float(value), "uiValue": f"{float(value):.1f} C"})
-                if not onoff:
-                    kv.append({"key": "sensorValue", "value": float(value), "uiValue": f"{float(value):.1f} C"})
-            elif name == "humidity":
-                kv.append({"key": "humidity", "value": float(value), "uiValue": f"{float(value):.0f} %"})
-            elif name == "illuminance":
-                kv.append({"key": "illuminance", "value": float(value), "uiValue": f"{float(value):.0f} lux"})
-                if not onoff and not any(k["key"] == "sensorValue" for k in kv):
-                    kv.append({"key": "sensorValue", "value": float(value), "uiValue": f"{float(value):.0f} lux"})
-            elif name == "distance_mm":
-                kv.append({"key": "distance", "value": float(value), "uiValue": f"{float(value):.0f} mm"})
-                if not onoff and not any(k["key"] == "sensorValue" for k in kv):
-                    kv.append({"key": "sensorValue", "value": float(value), "uiValue": f"{float(value):.0f} mm"})
-            elif name == "rotation":
-                kv.append({"key": "rotation", "value": float(value)})
-            elif name == "battery":
-                kv.append({"key": "battery", "value": int(value), "uiValue": f"{int(value)}%"})
-            elif name in ("motion", "window", "door", "opening", "occupancy", "moisture"):
-                kv.append({"key": "onOffState", "value": bool(value)})
-            else:
-                extra[name or f"object{obj_id}"] = value
-        rssi = status.get("rssi")
+            # One reading that is not a number (or is null) is skipped by
+            # itself; it used to abort the whole sensor's update.
+            try:
+                if value is None or isinstance(value, (dict, list)):
+                    raise ValueError("no value")
+                if name == "temperature":
+                    kv.append({"key": "temperature", "value": float(value), "uiValue": f"{float(value):.1f} C"})
+                    if not onoff:
+                        kv.append({"key": "sensorValue", "value": float(value), "uiValue": f"{float(value):.1f} C"})
+                elif name == "humidity":
+                    kv.append({"key": "humidity", "value": float(value), "uiValue": f"{float(value):.0f} %"})
+                elif name == "illuminance":
+                    kv.append({"key": "illuminance", "value": float(value), "uiValue": f"{float(value):.0f} lux"})
+                    if not onoff and not any(k["key"] == "sensorValue" for k in kv):
+                        kv.append({"key": "sensorValue", "value": float(value), "uiValue": f"{float(value):.0f} lux"})
+                elif name == "distance_mm":
+                    kv.append({"key": "distance", "value": float(value), "uiValue": f"{float(value):.0f} mm"})
+                    if not onoff and not any(k["key"] == "sensorValue" for k in kv):
+                        kv.append({"key": "sensorValue", "value": float(value), "uiValue": f"{float(value):.0f} mm"})
+                elif name == "rotation":
+                    kv.append({"key": "rotation", "value": float(value)})
+                elif name == "battery":
+                    kv.append({"key": "battery", "value": int(value), "uiValue": f"{int(value)}%"})
+                elif name in ("motion", "window", "door", "opening", "occupancy", "moisture"):
+                    kv.append({"key": "onOffState", "value": bool(value)})
+                else:
+                    extra[name or f"object{obj_id}"] = value
+            except (TypeError, ValueError, OverflowError):
+                self.logger.debug(f'[{dev.name}] BLU reading {name} skipped: {value!r}')
+        rssi = Plugin._get_total_wh(status, "rssi")
         if rssi is not None:
             kv.append({"key": "rssi", "value": int(rssi)})
-        if status.get("battery") is not None and not any(k["key"] == "battery" for k in kv):
-            kv.append({"key": "battery", "value": int(status["battery"]),
-                       "uiValue": f"{int(status['battery'])}%"})
-        seen_ts = status.get("last_updated_ts")
+        battery = Plugin._get_total_wh(status, "battery")
+        if battery is not None and not any(k["key"] == "battery" for k in kv):
+            kv.append({"key": "battery", "value": int(battery),
+                       "uiValue": f"{int(battery)}%"})
+        seen_ts = Plugin._get_total_wh(status, "last_updated_ts")
         if seen_ts:
-            kv.append({"key": "lastReport",
-                       "value": datetime.fromtimestamp(float(seen_ts)).strftime("%d-%m-%Y %H:%M")})
+            try:
+                kv.append({"key": "lastReport",
+                           "value": datetime.fromtimestamp(seen_ts).strftime("%d-%m-%Y %H:%M")})
+            except (OverflowError, OSError, ValueError):
+                seen_ts = None
         if not onoff:
             kv = [k for k in kv if k["key"] != "onOffState"]
         else:
@@ -5790,9 +5957,17 @@ class Plugin(indigo.PluginBase):
                         self._link_status[dev.id] = merge_status(self._link_status.get(dev.id), delta)
                         if dev.deviceTypeId == "shellyRelay" and "output" in delta:
                             # A switch changing is applied at once; power alone waits.
+                            # The power readings written with it are only those
+                            # this frame carries: the merged copy's are from
+                            # before the switch moved. And the change does not
+                            # count as this device's pushed write, so the power
+                            # that follows it is written on the next tick, not
+                            # up to LINK_APPLY_INTERVAL later.
                             self._link_dirty.pop(dev.id, None)
-                            self._link_applied[dev.id] = now
-                            self._apply_relay_status(dev, self._link_status[dev.id])
+                            self._link_applied.pop(dev.id, None)
+                            view = {k: v for k, v in self._link_status[dev.id].items()
+                                    if k not in LINK_FRAME_ONLY or k in delta}
+                            self._apply_relay_status(dev, view)
                         else:
                             self._link_dirty.setdefault(dev.id, now)
                 # v4.4.0: a switch-type input changing (its state is a bool;
@@ -5906,29 +6081,41 @@ class Plugin(indigo.PluginBase):
         except requests.exceptions.Timeout:
             self._poll_failed(dev, f"timed out ({ip})")
         except Exception as exc:
-            log(f'[{dev.name}] poll error: {exc}', level="WARNING")
-            self._poll_failed(dev, f"poll error: {exc}")
+            poll_error(self, dev, "poll error", exc)
 
     def _apply_relay_status(self, dev, data, ip=None):
         """Write one switch component's status into the device -- from a poll
         or from the live connection (v4.0.0). `ip` is given only when the
         add-on temperature probe should be read as well."""
         has_pm   = dev.pluginProps.get("has_pm", True)
-        on_state = bool(data.get("output", False))
-        kv       = [{"key": "onOffState", "value": on_state}]
-        mirror   = {"on": str(on_state)}
+        kv       = []
+        mirror   = {}
+        # A status with no "output" (a pushed power-only update merged before
+        # the first full status, or a short reply) says nothing about the
+        # switch: onOffState, who switched it and the trigger are left alone,
+        # and the readings it does carry are still written. It used to read a
+        # missing "output" as off.
+        output = data.get("output")
+        if isinstance(output, bool):
+            on_state = output
+            kv.append({"key": "onOffState", "value": on_state})
+            mirror["on"] = str(on_state)
 
-        # v3.20.0: who switched it. Written only when it changes, so SQL
-        # Logger gets a row per change and not one per poll.
-        prev_on = dev.states.get("onOffState")
-        moved   = self._switch_changed.pop(dev.id, False) or (
-            prev_on is not None and bool(prev_on) != on_state)
-        who = switch_source_label(data.get("source"), data.get("tag"))
-        if who and who != dev.states.get("lastChangedBy"):
-            kv.append({"key": "lastChangedBy", "value": who})
-        if moved and who and who != "Indigo":
-            self._log_activity(f'"{dev.name}" turned {"on" if on_state else "off"} by {who}')
-            self._fire_trigger("switchedOutsideIndigo", dev.id, {"who": who})
+            # v3.20.0: who switched it. Written only when it changes, so SQL
+            # Logger gets a row per change and not one per poll.
+            prev_on = dev.states.get("onOffState")
+            forced  = self._switch_changed.pop(dev.id, False)
+            moved   = forced or (prev_on is not None and bool(prev_on) != on_state)
+            who = switch_source_label(data.get("source"), data.get("tag"))
+            if who and who != dev.states.get("lastChangedBy"):
+                kv.append({"key": "lastChangedBy", "value": who})
+            if moved and not relay_change_is_new(self, dev, on_state, forced):
+                moved = False          # the other thread has reported this change
+            if moved and who and who != "Indigo":
+                gap = reading_gap_note(self, dev)
+                self._log_activity(f'"{dev.name}" turned {"on" if on_state else "off"} '
+                                   f'by {who}{gap}')
+                self._fire_trigger("switchedOutsideIndigo", dev.id, {"who": who})
 
         if has_pm:
             # v3.14: instantaneous readings are written only when PRESENT —
@@ -5975,9 +6162,11 @@ class Plugin(indigo.PluginBase):
             try:
                 tr = self._rget(f"http://{ip}/rpc/Temperature.GetStatus?id=100")
                 if tr.status_code == 200:
-                    probe_c = float((tr.json() or {}).get("tC", 0.0))
-                    kv.append({"key": "addonTempC", "value": probe_c,
-                               "uiValue": f"{probe_c:.1f} C"})
+                    # A reply with no tC (probe unplugged) is not 0 C.
+                    probe_c = Plugin._get_total_wh(tr.json() or {}, "tC")
+                    if probe_c is not None:
+                        kv.append({"key": "addonTempC", "value": probe_c,
+                                   "uiValue": f"{probe_c:.1f} C"})
             except Exception:
                 pass
 
@@ -5998,22 +6187,38 @@ class Plugin(indigo.PluginBase):
     # shown as off. The states are dynamic (_capture_unhandled_fields), so
     # they appear only on devices that have them.
 
-    def _device_gen(self, ip, max_age=21600):
+    def _device_gen(self, ip, max_age=21600, mac=""):
         """The Shelly's generation (2, 3, 4) from Shelly.GetDeviceInfo, cached
-        for six hours. None when it could not be asked."""
-        now = time.time()
-        hit = self._gen_cache.get(ip)
-        if hit and (now - hit[0]) < max_age:
-            return hit[1]
-        gen = None
+        for six hours with the MAC that answered. None when it could not be
+        read. An answer that gave no generation (an error reply while the box
+        restarts) is kept only GEN_UNKNOWN_SECS, so one bad answer no longer
+        hides a Gen 4's inputs for six hours, and a box that never answers is
+        still asked at most once a minute, not on every poll. Given the MAC
+        the caller expects, a cached answer from a different MAC (another
+        Shelly now at the address) is not used."""
+        now  = time.time()
+        want = normalise_mac(mac)
+        hit  = self._gen_cache.get(ip)
+        if hit:
+            age     = now - hit[0]
+            hit_mac = hit[2] if len(hit) > 2 else ""
+            keep    = max_age if hit[1] is not None else min(max_age, GEN_UNKNOWN_SECS)
+            if age < keep and not (want and hit_mac and hit_mac != want):
+                return hit[1]
+        gen, found = None, ""
         try:
             resp = self._rget(f"http://{ip}/rpc/Shelly.GetDeviceInfo", timeout=2)
             if resp.status_code == 200:
-                gen = int((resp.json() or {}).get("gen"))
+                info  = resp.json() or {}
+                found = normalise_mac(info.get("mac", ""))
+                try:
+                    gen = int(info.get("gen"))
+                except (TypeError, ValueError):
+                    gen = None
         except Exception as exc:
             self.logger.debug(f"generation of {ip}: {exc}")
             return None          # not cached: ask again next poll
-        self._gen_cache[ip] = (now, gen)
+        self._gen_cache[ip] = (now, gen, found)
         return gen
 
     def _input_ids_for(self, dev, ip):
@@ -6078,7 +6283,7 @@ class Plugin(indigo.PluginBase):
         if dev.deviceTypeId not in INPUT_TRACK_TYPES or getattr(self, "_gen_cache", None) is None:
             return
         try:
-            if self._device_gen(ip) != 4:
+            if self._device_gen(ip, mac=dev.pluginProps.get("mac_address", "")) != 4:
                 return
             fields, buttons, via = {}, [], set()
             for i in self._input_ids_for(dev, ip):
@@ -6140,9 +6345,13 @@ class Plugin(indigo.PluginBase):
         hit = getattr(self, "_gen_cache", {}).get(ip)
         if not hit or hit[1] != 4:
             return
+        hit_mac = hit[2] if len(hit) > 2 else ""
         for dev in devs:
             if dev.deviceTypeId not in INPUT_TRACK_TYPES:
                 continue
+            want = normalise_mac(dev.pluginProps.get("mac_address", ""))
+            if want and hit_mac and want != hit_mac:
+                continue          # the cached generation is another Shelly's
             if (dev.deviceTypeId == "shellyRelay"
                     and self._pref_int(dev.pluginProps, "channel_id", 0) != inp):
                 continue
@@ -6255,25 +6464,33 @@ class Plugin(indigo.PluginBase):
             resp = self._rget(f"http://{ip}/rpc/Switch.GetStatus?id=0")
             resp.raise_for_status()
             switch_data = resp.json() or {}
-            on_state = bool(switch_data.get("output", False))
-            kv.append({"key": "onOffState", "value": on_state})
-            mirror["on"] = str(on_state)
+            # A reading missing from a reply (or null, as a button-type input
+            # always is) is unknown: it is not written, so no "off" input and
+            # no 0.0 V reading is made up. A null voltage used to fail the
+            # whole poll, and three such polls marked the Uni offline.
+            if isinstance(switch_data.get("output"), bool):
+                on_state = switch_data["output"]
+                kv.append({"key": "onOffState", "value": on_state})
+                mirror["on"] = str(on_state)
 
             for i in (0, 1):
                 resp = self._rget(f"http://{ip}/rpc/Input.GetStatus?id={i}")
                 resp.raise_for_status()
-                val = bool(resp.json().get("state", False))
-                kv.append({"key": f"input{i}", "value": val})
-                mirror[f"input{i}"] = str(val)
+                val = (resp.json() or {}).get("state")
+                if isinstance(val, bool):
+                    kv.append({"key": f"input{i}", "value": val})
+                    mirror[f"input{i}"] = str(val)
 
             for i in (0, 1):
                 resp = self._rget(f"http://{ip}/rpc/Voltmeter.GetStatus?id={i}")
                 resp.raise_for_status()
-                v = float(resp.json().get("voltage", 0.0))
-                kv.append({"key": f"voltage{i}", "value": v, "uiValue": f"{v:.3f} V"})
-                mirror[f"v{i}"] = f"{v:.3f}"
+                v = Plugin._get_total_wh(resp.json() or {}, "voltage")
+                if v is not None:
+                    kv.append({"key": f"voltage{i}", "value": v, "uiValue": f"{v:.3f} V"})
+                    mirror[f"v{i}"] = f"{v:.3f}"
 
-            dev.updateStatesOnServer(kv)
+            if kv:
+                dev.updateStatesOnServer(kv)
             self._mirror_states(dev, mirror)
             self._capture_unhandled_fields(
                 dev, switch_data,
@@ -6287,8 +6504,7 @@ class Plugin(indigo.PluginBase):
         except requests.exceptions.Timeout:
             self._poll_failed(dev, f"timed out ({ip})")
         except Exception as exc:
-            log(f'[{dev.name}] Uni poll error: {exc}', level="WARNING")
-            self._poll_failed(dev, f"Uni poll error: {exc}")
+            poll_error(self, dev, "Uni poll error", exc)
 
     def _poll_cover(self, dev):
         ip = self._target_ip(dev, poll=True)
@@ -6300,8 +6516,10 @@ class Plugin(indigo.PluginBase):
             chan = self._pref_int(dev.pluginProps, "channel_id", 0)
             resp = self._rget(f"http://{ip}/rpc/Cover.GetStatus?id={chan}")
             resp.raise_for_status()
-            data    = resp.json()
-            state   = data.get("state", "stopped")
+            data    = resp.json() or {}
+            # A reply with no state is unknown, not "stopped" (nor closed).
+            state   = data.get("state")
+            state   = state if isinstance(state, str) and state else None
 
             def _as_int(val, default=-1):
                 # present-but-null fields (calibrating cover) must not crash
@@ -6313,20 +6531,19 @@ class Plugin(indigo.PluginBase):
 
             cur_pos = _as_int(data.get("current_pos"))
             tgt_pos = _as_int(data.get("target_pos"))
-            obst    = bool(data.get("obstructed") or False)
+            obst    = data.get("obstructed")
             # Gen2+ venetian tilt is ONE field, slat_pos (commanded via
             # Cover.GoToPosition slat_pos=) — the old current_tilt/target_tilt
             # keys never exist on Gen2+ (v3.12).
             cur_tilt = _as_int(data.get("slat_pos"))
             tgt_tilt = -1   # no target-slat field in the Gen2+ API
 
-            on_state = (state in ("open", "opening"))
-
-            kv = [
-                {"key": "onOffState", "value": on_state},
-                {"key": "coverState", "value": state},
-                {"key": "obstructed", "value": obst},
-            ]
+            kv = []
+            if state is not None:
+                kv.append({"key": "onOffState", "value": state in ("open", "opening")})
+                kv.append({"key": "coverState", "value": state})
+            if isinstance(obst, bool):
+                kv.append({"key": "obstructed", "value": obst})
             if cur_pos >= 0:
                 kv.append({"key": "currentPosition", "value": cur_pos,
                            "uiValue": f"{cur_pos}%"})
@@ -6340,11 +6557,14 @@ class Plugin(indigo.PluginBase):
                 kv.append({"key": "tiltTargetPosition", "value": tgt_tilt,
                            "uiValue": f"{tgt_tilt}%"})
 
-            dev.updateStatesOnServer(kv)
-            self._mirror_states(dev, {
-                "state":    state,
-                "position": str(cur_pos) if cur_pos >= 0 else "",
-            })
+            if kv:
+                dev.updateStatesOnServer(kv)
+            cover_mirror = {}
+            if state is not None:
+                cover_mirror["state"] = state
+            if cur_pos >= 0:
+                cover_mirror["position"] = str(cur_pos)
+            self._mirror_states(dev, cover_mirror)
             self._capture_unhandled_fields(
                 dev, data,
                 extra_handled={"obstructed", "slat_pos"},
@@ -6358,8 +6578,7 @@ class Plugin(indigo.PluginBase):
         except requests.exceptions.Timeout:
             self._poll_failed(dev, f"timed out ({ip})")
         except Exception as exc:
-            log(f'[{dev.name}] cover poll error: {exc}', level="WARNING")
-            self._poll_failed(dev, f"cover poll error: {exc}")
+            poll_error(self, dev, "cover poll error", exc)
 
     def _poll_dimmer(self, dev):
         ip     = self._target_ip(dev, poll=True)
@@ -6372,24 +6591,29 @@ class Plugin(indigo.PluginBase):
         try:
             resp = self._rget(f"http://{ip}/rpc/Light.GetStatus?id={chan}")
             resp.raise_for_status()
-            data       = resp.json()
-            on_state   = bool(data.get("output", False))
-            brightness = int(data.get("brightness") or 0)
-
-            kv = [
-                {"key": "onOffState",      "value": on_state},
-                {"key": "brightnessLevel", "value": brightness,
-                 "uiValue": f"{brightness}%"},
-            ]
-            mirror = {"on": str(on_state), "brightness": str(brightness)}
+            data       = resp.json() or {}
+            # Only what the reply carries is written: a missing output,
+            # brightness or power is unknown, not off, 0 % or 0 W.
+            kv, mirror = [], {}
+            if isinstance(data.get("output"), bool):
+                kv.append({"key": "onOffState", "value": data["output"]})
+                mirror["on"] = str(data["output"])
+            brightness = Plugin._get_total_wh(data, "brightness")
+            if brightness is not None:
+                brightness = int(brightness)
+                kv.append({"key": "brightnessLevel", "value": brightness,
+                           "uiValue": f"{brightness}%"})
+                mirror["brightness"] = str(brightness)
 
             if has_pm:
-                watts = float(data.get("apower") or 0.0)
-                kv.append({"key": "powerWatts", "value": watts,
-                           "uiValue": f"{watts:.1f} W"})
-                mirror["watts"] = f"{watts:.1f}"
+                watts = Plugin._get_total_wh(data, "apower")
+                if watts is not None:
+                    kv.append({"key": "powerWatts", "value": watts,
+                               "uiValue": f"{watts:.1f} W"})
+                    mirror["watts"] = f"{watts:.1f}"
 
-            dev.updateStatesOnServer(kv)
+            if kv:
+                dev.updateStatesOnServer(kv)
             self._mirror_states(dev, mirror)
             self._capture_unhandled_fields(dev, data)
             self._mark_online(dev)
@@ -6401,8 +6625,7 @@ class Plugin(indigo.PluginBase):
         except requests.exceptions.Timeout:
             self._poll_failed(dev, f"timed out ({ip})")
         except Exception as exc:
-            log(f'[{dev.name}] dimmer poll error: {exc}', level="WARNING")
-            self._poll_failed(dev, f"dimmer poll error: {exc}")
+            poll_error(self, dev, "dimmer poll error", exc)
 
     def _poll_i4(self, dev):
         ip = self._target_ip(dev, poll=True)
@@ -6421,13 +6644,18 @@ class Plugin(indigo.PluginBase):
                     if i == 0:
                         resp.raise_for_status()   # no inputs at all IS an error
                     break
-                val = bool(resp.json().get("state") or False)
+                val = (resp.json() or {}).get("state")
+                if not isinstance(val, bool):
+                    # A button-type input reports null: its state is not
+                    # known from a poll, so it is not written as off.
+                    continue
                 # v4.3.0: input 1 is the native onOffState (SupportsOnState).
                 key = "onOffState" if i == 0 else f"input{i}"
                 kv.append({"key": key, "value": val})
                 mirror[f"input{i}"] = str(val)
 
-            dev.updateStatesOnServer(kv)
+            if kv:
+                dev.updateStatesOnServer(kv)
             self._mirror_states(dev, mirror)
             self._mark_online(dev)
             self.last_polled[dev.id] = time.time()
@@ -6437,8 +6665,7 @@ class Plugin(indigo.PluginBase):
         except requests.exceptions.Timeout:
             self._poll_failed(dev, f"timed out ({ip})")
         except Exception as exc:
-            log(f'[{dev.name}] i4 poll error: {exc}', level="WARNING")
-            self._poll_failed(dev, f"i4 poll error: {exc}")
+            poll_error(self, dev, "i4 poll error", exc)
 
     def _poll_em(self, dev):
         """Poll an energy-meter device.
@@ -6556,8 +6783,7 @@ class Plugin(indigo.PluginBase):
         except requests.exceptions.Timeout:
             self._poll_failed(dev, f"timed out ({ip})")
         except Exception as exc:
-            log(f'[{dev.name}] EM poll error: {exc}', level="WARNING")
-            self._poll_failed(dev, f"EM poll error: {exc}")
+            poll_error(self, dev, "EM poll error", exc)
 
     def _poll_rgbw(self, dev):
         ip = self._target_ip(dev, poll=True)
@@ -6573,32 +6799,37 @@ class Plugin(indigo.PluginBase):
             chan = self._pref_int(dev.pluginProps, "channel_id", 0)
             resp = self._rget(f"http://{ip}/rpc/{component}.GetStatus?id={chan}")
             resp.raise_for_status()
-            data       = resp.json()
-            on_state   = bool(data.get("output") or False)
-            brightness = int(data.get("brightness") or 0)
+            data       = resp.json() or {}
+            num        = Plugin._get_total_wh
             mode       = data.get("mode", component.lower())
-            rgb        = data.get("rgb") or [0, 0, 0]
-            white      = int(data.get("white") or 0)
-            watts      = float(data.get("apower") or 0.0)
 
-            r = int(rgb[0]) if len(rgb) > 0 else 0
-            g = int(rgb[1]) if len(rgb) > 1 else 0
-            b = int(rgb[2]) if len(rgb) > 2 else 0
-
-            kv = [
-                {"key": "onOffState",      "value": on_state},
-                {"key": "brightnessLevel", "value": brightness,
-                 "uiValue": f"{brightness}%"},
-                {"key": "colorMode",       "value": mode},
-                {"key": "redLevel",        "value": r},
-                {"key": "greenLevel",      "value": g},
-                {"key": "blueLevel",       "value": b},
-                {"key": "whiteLevel",      "value": white},
-                {"key": "powerWatts",     "value": watts,
-                 "uiValue": f"{watts:.1f} W"},
-            ]
+            # Only what the reply carries is written: a missing reading is
+            # unknown, not off, 0 %, black or 0 W.
+            kv, mirror = [{"key": "colorMode", "value": mode}], {}
+            if isinstance(data.get("output"), bool):
+                kv.append({"key": "onOffState", "value": data["output"]})
+                mirror["on"] = str(data["output"])
+            brightness = num(data, "brightness")
+            if brightness is not None:
+                brightness = int(brightness)
+                kv.append({"key": "brightnessLevel", "value": brightness,
+                           "uiValue": f"{brightness}%"})
+                mirror["brightness"] = str(brightness)
+            rgb = data.get("rgb")
+            if isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
+                levels = [num({"v": rgb[i]}, "v") for i in range(3)]
+                if all(v is not None for v in levels):
+                    for key, v in zip(("redLevel", "greenLevel", "blueLevel"), levels):
+                        kv.append({"key": key, "value": int(v)})
+            white = num(data, "white")
+            if white is not None:
+                kv.append({"key": "whiteLevel", "value": int(white)})
+            watts = num(data, "apower")
+            if watts is not None:
+                kv.append({"key": "powerWatts", "value": watts,
+                           "uiValue": f"{watts:.1f} W"})
             dev.updateStatesOnServer(kv)
-            self._mirror_states(dev, {"on": str(on_state), "brightness": str(brightness)})
+            self._mirror_states(dev, mirror)
             self._capture_unhandled_fields(dev, data)
             self._mark_online(dev)
             self.last_polled[dev.id] = time.time()
@@ -6608,8 +6839,7 @@ class Plugin(indigo.PluginBase):
         except requests.exceptions.Timeout:
             self._poll_failed(dev, f"timed out ({ip})")
         except Exception as exc:
-            log(f'[{dev.name}] RGBW poll error: {exc}', level="WARNING")
-            self._poll_failed(dev, f"RGBW poll error: {exc}")
+            poll_error(self, dev, "RGBW poll error", exc)
 
     # ---------------------------------------------------------------------------
     # RPC helpers
@@ -6939,6 +7169,9 @@ class Plugin(indigo.PluginBase):
         was_failing = self.fail_count.get(dev.id, 0) > 0
         self.last_seen[dev.id]  = time.time()
         self.fail_count[dev.id] = 0          # reset consecutive failure counter
+        problems = getattr(self, "_poll_problem", None)
+        if problems is not None and problems.pop(dev.id, None) is not None:
+            log(f'[{dev.name}] answering normally again')
         unconfirmed = getattr(self, "_unconfirmed", None)
         if unconfirmed is not None:
             unconfirmed.discard(dev.id)      # v4.3.6: readings are live again
@@ -7159,7 +7392,8 @@ class Plugin(indigo.PluginBase):
                 # v3.20.0: the trigger fires now; the log line waits a few
                 # minutes so that several devices dropping together are
                 # reported as one line about the network (_flush_presence).
-                self._offline_batch.append((time.time(), dev.name, reason))
+                with presence_guard(self):
+                    self._offline_batch.append((time.time(), dev.name, reason))
                 self._fire_trigger("deviceWentOffline", dev.id)
 
     # Devices stopping within this long of each other are reported together.
@@ -7169,21 +7403,29 @@ class Plugin(indigo.PluginBase):
     def _note_back_online(self, name, how=""):
         """Queue a 'back online' line. A device that dropped and came back
         inside the window is reported once, as a short drop."""
-        for i, (_ts, oname, _reason) in enumerate(self._offline_batch):
-            if oname == name:
-                del self._offline_batch[i]
-                self._log_activity(f'[{name}] stopped answering for a minute or two, '
-                                   f'then came back{how}')
-                return
-        self._online_batch.append((time.time(), name, how))
+        short_drop = False
+        with presence_guard(self):
+            for i, (_ts, oname, _reason) in enumerate(self._offline_batch):
+                if oname == name:
+                    del self._offline_batch[i]
+                    short_drop = True
+                    break
+            else:
+                self._online_batch.append((time.time(), name, how))
+        if short_drop:
+            self._log_activity(f'[{name}] stopped answering for a minute or two, '
+                               f'then came back{how}')
 
     def _flush_presence(self, now=None):
         """Report queued offline and back-online news, grouped when several
         devices moved together (19-09-2026: fifteen plugs 'offline' within an
         hour, each with its own warning, when the IoT Wi-Fi dropped)."""
         now = time.time() if now is None else now
-        if self._offline_batch and now - self._offline_batch[0][0] >= self.OUTAGE_WINDOW:
-            batch, self._offline_batch = self._offline_batch, []
+        batch = []
+        with presence_guard(self):
+            if self._offline_batch and now - self._offline_batch[0][0] >= self.OUTAGE_WINDOW:
+                batch, self._offline_batch = self._offline_batch, []
+        if batch:
             if len(batch) >= self.OUTAGE_MIN:
                 names = [name for _ts, name, _r in batch]
                 log(f"{sentence_start(count_words(len(names), 'Shelly device'))} stopped "
@@ -7194,8 +7436,11 @@ class Plugin(indigo.PluginBase):
             else:
                 for _ts, name, reason in batch:
                     log(f'[{name}] offline - {reason}', level="WARNING")
-        if self._online_batch and now - self._online_batch[0][0] >= self.OUTAGE_WINDOW:
-            batch, self._online_batch = self._online_batch, []
+        batch = []
+        with presence_guard(self):
+            if self._online_batch and now - self._online_batch[0][0] >= self.OUTAGE_WINDOW:
+                batch, self._online_batch = self._online_batch, []
+        if batch:
             if len(batch) >= self.OUTAGE_MIN:
                 names = [name for _ts, name, _h in batch]
                 log(f"{sentence_start(count_words(len(names), 'Shelly device'))} "
@@ -7205,8 +7450,31 @@ class Plugin(indigo.PluginBase):
                 for _ts, name, how in batch:
                     log(f'[{name}] back online{how}')
 
+    def _note_tick(self, now):
+        """Called at the top of every tick. When the tick has not run for
+        TICK_GAP_SECS (the Mac slept, or the plugin thread stalled), the
+        silence of every device since then is the plugin's, not theirs:
+        _check_online then waits for each device's next poll before judging
+        it. Normal running is untouched."""
+        last = getattr(self, "_tick_last", 0.0)
+        self._tick_last = now
+        if last and (now - last) > TICK_GAP_SECS:
+            self._ticks_resumed_at = now
+            self._log_activity(f"the poll loop had not run for "
+                               f"{count_words(max(1, int(round((now - last) / 60))), 'minute')}"
+                               f" (the Mac asleep, or busy): each device is polled "
+                               f"again before its silence is judged")
+
     def _check_online(self, dev, now):
         last = self.last_seen.get(dev.id, now)
+        resumed = getattr(self, "_ticks_resumed_at", 0.0)
+        if dev.deviceTypeId in PUSH_ONLY_TYPES:
+            # A pushing sensor cannot be polled: its silence counts from when
+            # the plugin was listening again.
+            last = max(last, resumed)
+        elif (resumed and self.last_polled.get(dev.id, 0) < resumed
+              and (now - resumed) < self.stale_minutes * 60):
+            return      # not yet polled since the gap; the poll decides
         if dev.deviceTypeId in PUSH_ONLY_TYPES:
             # v3.13: battery sensors legitimately report hourly (or only on
             # change) — the global stale_minutes (default 10m) made them

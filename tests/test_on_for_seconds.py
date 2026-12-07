@@ -306,3 +306,15 @@ def test_a_matching_timer_on_a_relay_that_reads_off_confirms_nothing(rig, monkey
     _run(rig, monkeypatch, dev, "5")
     assert wire.sent() == ["Switch.Set", "Switch.GetStatus"]
     assert dev.written == {} and len(levels(rig, "WARNING")) == 1
+
+
+def test_a_timer_length_of_json_true_is_not_one_second(rig, monkeypatch):
+    """JSON true is a bool, and float(True) is 1.0: without the bool guard a
+    lost On For 1 Second would be confirmed by a timer length nobody sent."""
+    wire = rig.wire({"Switch.Set": [read_timeout], "Switch.GetStatus": [_timed(True)]})
+    dev = Dev(on=True)
+    _run(rig, monkeypatch, dev, "1")
+    assert wire.sent() == ["Switch.Set", "Switch.GetStatus"]
+    assert dev.written == {}
+    warned = levels(rig, "WARNING")
+    assert len(warned) == 1 and "length could not be read" in warned[0]

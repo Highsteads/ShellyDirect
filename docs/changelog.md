@@ -7,6 +7,18 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.5.8 — 7 December 2026
+
+A reading the Shelly did not send is no longer made up. When a reply leaves out whether the relay is on, the plugin keeps what it already knew and still writes the power and energy the reply does carry. The same rule now holds for the Uni, the i4, dimmers, RGBW, covers, add-on sensors and Bluetooth sensors: a missing voltage no longer fails the whole poll, a button input is no longer shown as off, and a cover with no state is no longer called stopped. A real "off" or a real 0 is written as before.
+
+**Set Brightness**, **Brighten By** and **Dim By** now reach a Shelly dimmer or RGBW. Indigo's brightness slider and those actions did nothing before this version. They keep Lock Off and the single try for a device that reads offline.
+
+**Lock Off** now fails safe. A setting the plugin does not recognise counts as locked, where it used to count as unlocked.
+
+The Event Log is quieter and clearer. A Shelly that answers with an error gives one warning and then one "answering normally again" line, where it used to warn on every poll. A change reported twice within a minute is logged and triggers once. A change found on the first reading after a start or a long silence says so. When an action cannot be sent because the device has no address, the line names the action.
+
+After the Mac sleeps or the plugin is held up, devices are no longer all marked offline at once. Each one is judged after its next poll. Power after a live switch change shows within about ten seconds, down from up to thirty, and an old power reading is no longer shown beside the new state. A Shelly that gives no generation during a restart is asked again after a minute, where it used to wait six hours.
+
 ## 4.5.7 — 7 December 2026
 
 The check that the right Shelly is at an address is now closed in the places it had gaps. A plug that comes back after an outage is checked before its first reading is used, so if a different Shelly has taken its address in the meantime nothing from it is written to your device. A live connection is judged for each device by its own Shelly, and a message from the wrong one is no longer counted. If you correct a device's address, an old "wrong device" refusal is cleared at once and the new address is checked straight away. A Shelly whose identity cannot be read is treated as unknown, never as wrong, so a healthy plug is not refused because of one unreadable answer.

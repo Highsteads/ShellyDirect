@@ -209,7 +209,7 @@ def test_a_missing_ip_is_still_an_ERROR_in_the_event_log(plugin_mod, monkeypatch
     logger, event_log = _drive_relay(
         plugin_mod, monkeypatch, plugin_mod.indigo.kDeviceAction.TurnOn,
         props={"ip_address": "  "})
-    assert event_log == [("ERROR", "[Kitchen Plug] No IP address configured")]
+    assert event_log == [("ERROR", "[Kitchen Plug] Turn On not sent: no IP address configured")]
 
 
 def test_dimmer_brightness_echo_is_quiet_too(plugin_mod, monkeypatch):

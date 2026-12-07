@@ -316,3 +316,45 @@ def test_a_wrong_shelly_at_the_address_is_still_refused_with_its_own_warning(
     assert wire.sent() == []
     assert [lvl for lvl, _m in rig.log] == ["WARNING"]
     assert "a different Shelly" in rig.log[0][1]
+
+
+# ── the error quotes what the markup was filled in as (N3) ───────────────────
+
+def test_markup_that_fills_in_as_junk_is_quoted_with_what_it_became(rig, monkeypatch):
+    wire = rig.wire({})
+    rig.p.substitute = _substitute({"123": "soon"})
+    dev = Dev(**DIMMER)
+    _run(rig, monkeypatch, "actionSetBrightness", dev, brightness="%%v:123%%")
+    assert wire.sent() == []
+    line = rig.log[0][1]
+    assert "'%%v:123%%' (filled in as 'soon')" in line and line.isascii()
+
+
+def test_on_for_seconds_quotes_what_the_markup_became(rig, monkeypatch):
+    wire = rig.wire({})
+    rig.p.substitute = _substitute({"123": "-4"})
+    _run(rig, monkeypatch, "actionOnForSeconds", Dev(), seconds="%%v:123%%")
+    assert wire.sent() == []
+    assert "'%%v:123%%' (filled in as '-4')" in rig.log[0][1]
+
+
+def test_a_plain_value_is_quoted_as_it_was(rig, monkeypatch):
+    rig.wire({})
+    _run(rig, monkeypatch, "actionSetBrightness", Dev(**DIMMER), brightness="abc")
+    assert "Brightness is 'abc', and it must" in rig.log[0][1]
+
+
+# ── the dialog fields and the table that reads them agree (N5) ───────────────
+
+def test_every_numeric_action_field_in_actions_xml_is_in_the_table(plugin_mod):
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+    xml = (Path(__file__).resolve().parent.parent / "ShellyDirect.indigoPlugin"
+           / "Contents" / "Server Plugin" / "Actions.xml")
+    actions = {a.get("id"): a for a in ET.parse(xml).getroot().iter("Action")}
+    for action_id, fields in plugin_mod.ACTION_LEVEL_FIELDS.items():
+        assert action_id in actions, f"{action_id} is not in Actions.xml"
+        in_xml = {f.get("id"): f.get("defaultValue")
+                  for f in actions[action_id].iter("Field") if f.get("type") == "textfield"}
+        in_table = {field: str(default) for field, _l, _lo, _hi, default in fields}
+        assert in_xml == in_table, action_id

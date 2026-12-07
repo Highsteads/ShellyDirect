@@ -84,7 +84,15 @@ The Event Log line waits three minutes before it is written:
 
 Coming back works the same way, with one line for several Shellys.
 
+If the Mac sleeps, or the plugin is held up for a couple of minutes or more, nothing is heard from any Shelly in that time because nothing was listening. The plugin does not count that silence against them: each one is checked again first, and only a Shelly that then fails to answer is marked offline.
+
+A check that fails for a reason other than the network, such as an error answer from the Shelly, gives one warning in the Event Log, and one line when the Shelly answers normally again, however long it lasts.
+
 Tick **Suppress Offline Alerts** on a plug that is switched off at the wall between uses, such as one on a washing machine, and it goes offline without a log line or a trigger.
+
+## A reading that is not in the reply
+
+If a Shelly's reply leaves out a reading, or sends it as empty, the plugin leaves that state as it was rather than showing 0, off or stopped. This covers a relay's on or off state, power, voltage, a Uni's inputs and voltmeters, an i4's inputs, a dimmer's or an RGBW's level, colour and power, a cover's position and state, the Add-on probe and each BLU sensor reading. An input set up as a button has no on or off state to read, so it is never shown as off. When a relay switches, the power shown is the figure sent with the switch, or else the next one the Shelly sends, a few seconds later.
 
 ## What goes in the log
 

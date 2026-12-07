@@ -15,7 +15,7 @@ Every Shelly device that switches or dims answers Indigo's standard actions, whe
 
 If the plugin cannot connect to the Shelly, it tries once more a second later, and if that fails too, the Event Log says the command failed. A Shelly that Indigo already shows as offline gets one try and no second one, so a plug switched off at the wall does not hold up your other commands for longer than it must. If the Shelly was reached but no reply came back, the command is not sent a second time, because it may already have arrived and a relay that pulses a door or a gate would act twice. [How it works](how-it-works.md) says what the plugin does instead.
 
-If **Lock Off** is ticked on a relay, Indigo will not switch it off. Turn Off and a Toggle that would turn it off are refused, with a warning in the Event Log, and All Off does not switch it off either. **Turn On For N Seconds** is refused too, because it turns the relay off again, and so is a brightness of 0. Turn On still works. It is meant for anything that must stay on.
+If **Lock Off** is ticked on a relay, Indigo will not switch it off. A setting the plugin cannot read as plainly off counts as locked. Turn Off and a Toggle that would turn it off are refused, with a warning in the Event Log, and All Off does not switch it off either. **Turn On For N Seconds** is refused too, because it turns the relay off again, and so is a brightness of 0. Turn On still works. It is meant for anything that must stay on.
 
 The lock covers what Indigo sends and nothing else. It cannot stop the button on the plug itself, the Shelly app or a schedule set on the Shelly.
 
@@ -63,5 +63,7 @@ A few notes:
 - **Several Devices Offline Together** runs once for the group. **Device Went Offline** still runs for each of them.
 - The relay's **Last Switched By** state says what switched it, if your trigger's actions need to know.
 - A relay that turns itself off on a timer counts as switched outside Indigo, even when Indigo switched it on. That includes the switch-off at the end of **On For Seconds** and of **Turn Off After**.
+- **Switched Outside Indigo** also runs when the plugin finds a change on the first reading after a gap: the first after the plugin starts, or after the Shelly or the Mac has been away. The change may have happened at any time in that gap, such as a plug coming back on after a power cut, and the line in the plugin's own log says so.
+- One change runs the trigger once, even when the live connection and a check both see it.
 
 For example, if someone switches the garage lights on at the wall, **Switched Outside Indigo** could have Indigo switch them off again after half an hour.
