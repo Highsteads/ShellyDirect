@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2)
-# Date:        08-12-2026 01:29
-# Version:     4.6.2
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3)
+# Date:        08-12-2026 02:04
+# Version:     4.6.3
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -1222,6 +1222,11 @@ def note_relay_state(plugin, dev, on_state, since=None):
     before the command (a poll or frame that crossed it), and the reply is
     recorded over it. Otherwise the memo would keep the old state, and the
     next change back to it would be taken for a repeat.
+
+    Also not covered, for the same reason as below: a real change applied
+    after a command was sent that reports a state from before it. It counts
+    as newer than the reply, so the reply is not recorded, and the next
+    outside change back within RELAY_REPORT_WINDOW is taken for a repeat.
 
     Not covered, on purpose: a command the Shelly accepts but whose state it
     does not reach or keep, followed within RELAY_REPORT_WINDOW by an outside
@@ -3923,15 +3928,21 @@ class Plugin(indigo.PluginBase):
             try:
                 target = self._ask_for_update(ip)
                 # A Shelly lists versions that are not newer than the one it
-                # runs, so its offer alone is not called an update.
-                running = (self._running_version(ip, mac=dev.pluginProps.get("mac_address", ""))
-                           if target else None)
+                # runs, so its offer alone is not called an update. The
+                # running version is read afresh, from the device's own
+                # Shelly only: a remembered one may be from before an update
+                # made elsewhere.
+                running = self._read_running_for_update(ip, dev) if target else None
                 newer   = offer_is_newer(target, running) if target else False
+                offered = ascii(str(target))[1:-1][:24]
                 if newer:
                     msg = f"update available: {target} (it runs {running})"
+                elif target and running is None:
+                    msg = (f"is offered {offered}, but the version it runs could not be "
+                           f"read, so it may not be newer")
                 elif newer is None:
-                    msg = (f"is offered {ascii(str(target))[1:-1][:24]}, which could not be "
-                           f"compared with the version it runs, so it may not be newer")
+                    msg = (f"is offered {offered}, which could not be compared with the "
+                           f"version it runs, so it may not be newer")
                 else:
                     msg = "up to date"
                 log(f'[{dev.name}] ({ip}) firmware {msg}')

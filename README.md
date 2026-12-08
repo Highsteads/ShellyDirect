@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.6.2 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.6.3 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -55,6 +55,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.6.3** — **Check Firmware Versions** reads the version each Shelly runs afresh, and says so plainly when it cannot be read.
 
 **v4.6.2** — Firmware follow-ups. **Update Firmware on All Devices** reads each Shelly's version again just before it installs. Versions are compared by their numbers, so a Shelly on a beta can take the release, and **Check Firmware Versions** no longer calls a version that is not newer an update. A Shelly that has moved is followed when its old address no longer answers as that Shelly.
 

@@ -951,8 +951,39 @@ def test_the_menu_check_does_not_call_an_offer_it_cannot_compare_an_update(rig):
     rig.p._menu_check_firmware_body()
     lines = levels(rig, "INFO")
     assert not any("update available" in m or "up to date" in m for m in lines)
-    assert (f"[Desk Lamp Plug] ({IP}) firmware is offered 2.3.0, which could not be compared "
-            f"with the version it runs, so it may not be newer") in lines
+    assert (f"[Desk Lamp Plug] ({IP}) firmware is offered 2.3.0, but the version it runs "
+            f"could not be read, so it may not be newer") in lines
+
+
+def test_the_menu_check_says_when_two_versions_cannot_be_compared(rig):
+    rig.house(FwDev())
+    rig.wire({"Shelly.CheckForUpdate": [Resp({"stable": {"version": "2.2.0-rc1"}})],
+              "Shelly.GetDeviceInfo":  [Resp(dict(INFO_220, ver="2.2.0-beta1"))]})
+    rig.p._menu_check_firmware_body()
+    assert (f"[Desk Lamp Plug] ({IP}) firmware is offered 2.2.0-rc1, which could not be "
+            f"compared with the version it runs, so it may not be newer") in levels(rig, "INFO")
+
+
+def test_the_menu_check_does_not_quote_another_shellys_version(rig):
+    """Another Shelly at the address answers with an older version: the check
+    must not call the offer an update on the strength of it."""
+    rig.house(FwDev())
+    rig.wire({"Shelly.CheckForUpdate": [Resp({"stable": {"version": "2.2.0"}})],
+              "Shelly.GetDeviceInfo":  [Resp(dict(OTHER_INFO, ver="2.0.3"))]})
+    rig.p._menu_check_firmware_body()
+    lines = levels(rig, "INFO")
+    assert not any("update available" in m or "2.0.3" in m for m in lines)
+    assert any("the version it runs could not be read" in m for m in lines)
+
+
+def test_the_menu_check_reads_the_running_version_afresh(rig):
+    """A version remembered from before an update made elsewhere is not used."""
+    rig.house(FwDev())
+    rig.p._fw_running[IP] = (rig.clock.now, "2.2.0", MAC)
+    rig.wire({"Shelly.CheckForUpdate": [Resp({"stable": {"version": "2.3.0"}})],
+              "Shelly.GetDeviceInfo":  [Resp(dict(INFO_220, ver="2.3.0"))]})
+    rig.p._menu_check_firmware_body()
+    assert f"[Desk Lamp Plug] ({IP}) firmware up to date" in levels(rig, "INFO")
 
 
 # ── carried from the audit of 4.5.5 ─────────────────────────────────────────

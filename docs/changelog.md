@@ -7,6 +7,12 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.6.3 — 8 December 2026
+
+A small tidy of **Check Firmware Versions**. It now reads the version each Shelly runs afresh, so an update made from the Shelly app a few hours ago is not missed, and it reads it only from the device's own Shelly. When that version cannot be read, the Event Log says so, where it used to say the two versions could not be compared.
+
+Nothing else changes, and nothing here adds a request to a Shelly on a timer.
+
 ## 4.6.2 — 8 December 2026
 
 Follow-ups from the audit of 4.6.1, mostly about firmware updates.
