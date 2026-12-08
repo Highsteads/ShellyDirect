@@ -964,6 +964,25 @@ def test_the_menu_check_says_when_two_versions_cannot_be_compared(rig):
             f"compared with the version it runs, so it may not be newer") in levels(rig, "INFO")
 
 
+def test_the_menu_check_asks_a_shelly_with_no_offer_only_once(rig):
+    rig.house(FwDev())
+    wire = rig.wire({"Shelly.CheckForUpdate": [Resp({})]})
+    rig.p._menu_check_firmware_body()
+    assert wire.sent() == ["Shelly.CheckForUpdate"], "no offer, so no version read"
+    assert f"[Desk Lamp Plug] ({IP}) firmware up to date" in levels(rig, "INFO")
+
+
+def test_the_menu_check_shows_an_odd_offer_short_and_in_ascii(rig):
+    rig.house(FwDev())
+    odd = "2.3.0-\u00e9t\u00e9\n" + "x" * 80
+    rig.wire({"Shelly.CheckForUpdate": [Resp({"stable": {"version": odd}})],
+              "Shelly.GetDeviceInfo":  [Resp({**INFO_220, "mac": MAC})]})
+    rig.p._menu_check_firmware_body()
+    line = next(m for m in levels(rig, "INFO") if "is offered" in m)
+    assert line.isascii() and "\n" not in line
+    assert "x" * 30 not in line, "the offered text is cut short"
+
+
 def test_the_menu_check_does_not_quote_another_shellys_version(rig):
     """Another Shelly at the address answers with an older version: the check
     must not call the offer an update on the strength of it."""
