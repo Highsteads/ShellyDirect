@@ -11,7 +11,7 @@ The newest version is at the top.
 
 The last small items from the independent check of 4.7.2. Nothing new is sent to a Shelly.
 
-An energy file that had been edited by hand and held an integer of more than 300 digits where the plugin keeps its note of a counter reset stopped every reading for that device, on and off and power included, and the device then read as offline. The plugin now treats such a figure as no figure.
+An energy file that had been edited by hand and held a whole number too large for the plugin to work with (more than about 1.8 followed by 308 noughts) in the starting totals, the last reading or its time in the plugin's note of a counter reset stopped every reading for that device, on and off and power included, and the device then read as offline. The plugin now treats such a figure there as no figure. The same number typed into the two carried-over amounts in that note, or into the device's own totals, can still do it, and that is left for a later version.
 
 The [Energy tracking](energy.md) page says more exactly when a glitch can still be taken for a new counter with readings arriving as normal. It is when the low readings were within about a third of a kWh of the total that came back, or about 10 kWh for an energy meter.
 

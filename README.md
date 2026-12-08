@@ -57,7 +57,7 @@ Battery sensors sleep, so discovery usually misses them. Add those by hand with 
 
 ## What's new
 
-**v4.7.3** — A hand-edited energy file holding an absurdly long number could stop every reading for one device, which now cannot happen. The Energy tracking page says more exactly when a glitch can still be taken for a new counter.
+**v4.7.3** — A hand-edited energy file holding an absurdly long number in the plugin's note of a counter reset could stop every reading for one device. The starting totals and the last reading in that note are now read safely. The Energy tracking page says more exactly when a glitch can still be taken for a new counter.
 
 **v4.7.2** — After a real counter reset, a new counter that climbed past the old figure within two days could be taken for a glitch coming back, which left Energy Today and Energy This Month too low. The plugin now tells a glitch from a new counter by how fast the total got there.
 
