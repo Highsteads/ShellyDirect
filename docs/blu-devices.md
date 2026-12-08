@@ -33,7 +33,7 @@ What each button shows in Indigo:
 | **Last Button (1-4)** | Which button was pressed last, on the RC Button 4 only. |
 | **Battery (%)** and **RSSI (dBm)** | The battery level and Bluetooth signal, when the gateway sends them with a press. |
 
-A button sleeps until it is pressed, so it is never marked offline.
+A button sleeps until it is pressed, so it is never marked offline and never shown in red as `unreachable`.
 
 ## BLU sensors
 
@@ -59,7 +59,7 @@ The plugin reads every value the sensor reports, using the names the gateway giv
 
 Anything else the sensor reports is added as an extra state under the gateway's own name for it.
 
-A sensor that the gateway has not heard from for 12 hours is marked offline. That uses the same **Battery Sensor Stale Threshold** setting as the other battery sensors.
+A sensor that the gateway has not heard from for 12 hours is marked offline, and shown in red with the word `unreachable` until it reports again. That uses the same **Battery Sensor Stale Threshold** setting as the other battery sensors.
 
 If the gateway has no BLU device with that number, the Event Log says so and points you at **Show BLU Devices on Gateways**.
 

@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3)
-# Date:        08-12-2026 02:04
-# Version:     4.6.3
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0)
+# Date:        08-12-2026 10:47
+# Version:     4.7.0
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -247,6 +247,58 @@ def energy_figure_day(host, dev_id):
     if len(day) != 10 or day > today:
         return today
     return day
+
+
+# ---------------------------------------------------------------------------
+# Energy carried across a counter reset (v4.7.0).
+#
+# A Shelly's lifetime counter can start again from zero (why is not known
+# to the plugin, and none has been seen doing it here). The two-strike rule
+# confirms it, and the baselines then move to the new low total. What today
+# and this month had reached before the reset is kept beside them, in Wh,
+# as day_carry_wh and month_carry_wh in the device's energy entry, so each
+# figure is
+#     carry + (total - baseline)
+# and carries on instead of starting again at 0. A carry is dropped wherever
+# its period starts a new baseline: the day's at the day's turn, the month's
+# at the month's.
+#
+# Built from arithmetic, not yet proven on a real counter reset.
+# ---------------------------------------------------------------------------
+ENERGY_CARRY_KEYS = ("day_carry_wh", "month_carry_wh")
+
+
+def energy_carry_wh(entry, key):
+    """A carry from an energy entry, in Wh. 0.0 when the key is absent (every
+    file written before v4.7.0), and 0.0 for anything that is not a finite
+    number above zero: text, a bool, NaN or infinity from a damaged file. A
+    carry is only ever added to a figure, so an unreadable one adds nothing."""
+    value = entry.get(key) if isinstance(entry, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    if not math.isfinite(value) or value <= 0:
+        return 0.0
+    return float(value)
+
+
+def set_energy_carry(entry, key, wh):
+    """Keep a carry in the entry, or drop the key when there is nothing to
+    carry, so an entry that never saw a reset stays exactly as it was."""
+    if (isinstance(wh, (int, float)) and not isinstance(wh, bool)
+            and math.isfinite(wh) and wh > 0):
+        entry[key] = float(wh)
+    else:
+        entry.pop(key, None)
+
+
+def energy_figure_kwh(entry, period, total_wh):
+    """One period's figure in kWh ("day" or "month") from a lifetime total:
+    what the counter has added since the period's baseline, plus the
+    period's carry. Never below the carry: a total read a little under the
+    baseline adds nothing, it does not take the carried use away."""
+    baseline = entry.get(f"{period}_baseline_wh", total_wh)
+    return (energy_carry_wh(entry, f"{period}_carry_wh")
+            + max(0.0, total_wh - baseline)) / 1000.0
 
 
 def device_errors_list(host, dev, data):
@@ -1098,6 +1150,158 @@ def reads_offline(dev):
     except Exception:
         return False
     return online is not None and as_bool(online, True) is False
+
+
+# ---------------------------------------------------------------------------
+# Indigo's error state: the red text in a device's state column.
+#
+# Two texts, both the plugin's own. A device that has stopped answering shows
+# "unreachable", unless Suppress Offline Alerts is ticked for it. A device
+# whose address is answered by a different Shelly (a confirmed identity
+# mismatch) shows "wrong device", and that one wins. Any other text on a
+# device is somebody else's: the plugin never sets over it and never clears it.
+#
+# One owner: sync_error_state is the only caller of setErrorStateOnServer.
+# It keeps no copy of anything. It works the wanted text out from facts held
+# elsewhere (the identity flag and the device's own deviceOnline state) and
+# writes only when a freshly read errorState differs, so a settled device
+# costs a read and no write.
+#
+# An ordinary state write clears the error (Indigo's default,
+# clearErrorState=True). So every state write that can run while a device
+# should show an error passes clearErrorState=False, and the writes that flip
+# deviceOnline are followed by sync_error_state.
+# ---------------------------------------------------------------------------
+ERROR_UNREACHABLE  = "unreachable"
+ERROR_WRONG_DEVICE = "wrong device"
+OWN_ERROR_TEXTS    = (ERROR_UNREACHABLE, ERROR_WRONG_DEVICE)
+
+# The fetch, the decision and the write of sync_error_state are one step, so
+# two threads (the tick, a poll, the live link, the webhook listener) cannot
+# act on each other's stale view. Never held across a network call.
+_ERROR_STATE_LOCK = threading.Lock()
+
+
+def error_text_wanted(plugin, dev):
+    """The error text this device should show now, or None for no error.
+
+    "wrong device" while a different Shelly is known to answer at the address
+    the device has stored now (Plugin._identity_flagged: the same test the
+    command gate makes, so an identity that could not be read sets nothing).
+    Else "unreachable" while its deviceOnline state reads False and Suppress
+    Offline Alerts is not ticked. A device with no deviceOnline state is
+    never unreachable. Nor is a BLU button or remote: nothing in the plugin
+    ever judges one offline (it sleeps between presses), so a False there
+    only means it has not been heard since it was added."""
+    if Plugin._identity_flagged(plugin, dev):
+        return ERROR_WRONG_DEVICE
+    if dev.deviceTypeId in BLU_TYPES:
+        return None
+    if reads_offline(dev) and not as_bool(
+            dev.pluginProps.get("suppress_offline_alerts"), False):
+        return ERROR_UNREACHABLE
+    return None
+
+
+def error_write_needed(plugin, dev):
+    """What to write as this device's error state, going by the device object
+    given: the text, "" to clear it, or None when nothing is to be written.
+
+    Nothing is written:
+    - for a device that is disabled or not configured: nothing polls it, so
+      nothing is known;
+    - when the error shown already is the one wanted;
+    - when the error shown is not one of the plugin's own two texts: it is
+      left exactly as it is, neither replaced nor cleared;
+    - when the error shown cannot be read as text: nothing on a guess."""
+    if not (getattr(dev, "enabled", True) and getattr(dev, "configured", True)):
+        return None
+    shown = getattr(dev, "errorState", False)
+    if shown is None:
+        shown = ""
+    if not isinstance(shown, str):
+        return None
+    wanted = error_text_wanted(plugin, dev) or ""
+    if shown == wanted:
+        return None
+    if shown and shown not in OWN_ERROR_TEXTS:
+        return None
+    return wanted
+
+
+def sync_error_state(plugin, dev):
+    """Bring one device's error state into line with what the plugin knows
+    of it. `dev` is a device or its id. Returns True when it wrote.
+
+    The device is read afresh (a device object's errorState is a snapshot,
+    and the caller may just have written a state), and the error is written
+    only when what is shown differs from what is wanted (error_write_needed
+    has the rules). None clears it.
+
+    Nothing is written once the plugin is stopping (v4.3.5), or for a device
+    that was stopped or deleted and not started since (_dev_stopped).
+    Cannot raise."""
+    dev_id = dev if isinstance(dev, int) else dev.id
+    if _is_stopping(plugin) or _dev_stopped(plugin, dev_id):
+        return False
+    try:
+        with _ERROR_STATE_LOCK:
+            try:
+                fresh = indigo.devices[dev_id]
+            except KeyError:
+                return False
+            wanted = error_write_needed(plugin, fresh)
+            if wanted is None:
+                return False
+            if _is_stopping(plugin) or _dev_stopped(plugin, dev_id):
+                return False
+            fresh.setErrorStateOnServer(wanted or None)
+            return True
+    except Exception as exc:
+        try:
+            plugin.logger.debug(f"[device {dev_id}] error state not written: {exc}")
+        except Exception:
+            pass
+        return False
+
+
+def sync_error_states(plugin):
+    """The tick's backstop: every enabled, configured device once. It puts
+    back an error that something else cleared, clears one whose cause went
+    without a state change (Suppress Offline Alerts ticked), and costs no
+    write when nothing differs. The devices just handed over by the walk are
+    looked at as they are, so a settled device costs no second read. Only
+    one that looks out of line is read again, by the owner, before anything
+    is written. Cannot raise."""
+    if _is_stopping(plugin):
+        return
+    try:
+        for dev in indigo.devices.iter("self"):
+            if error_write_needed(plugin, dev) is not None:
+                sync_error_state(plugin, dev)
+    except Exception as exc:
+        try:
+            plugin.logger.debug(f"error states not checked: {exc}")
+        except Exception:
+            pass
+
+
+def write_states_keeping_error(dev, kv):
+    """A batch state write that leaves the device's error state as it is.
+
+    Indigo documents clearErrorState on updateStateOnServer only. The batch
+    call takes it too on Indigo 2025.2, but should a server refuse the
+    argument (TypeError) the same states are written one at a time, where it
+    is documented, so the error is kept either way."""
+    try:
+        dev.updateStatesOnServer(kv, clearErrorState=False)
+        return
+    except TypeError:
+        pass
+    for item in kv:
+        extra = {k: item[k] for k in ("uiValue", "decimalPlaces") if k in item}
+        dev.updateStateOnServer(item["key"], item["value"],
+                                clearErrorState=False, **extra)
 
 
 # Lock Off (lock_off) reads as NOT locked only when it is plainly off: missing,
@@ -3104,6 +3308,11 @@ class Plugin(indigo.PluginBase):
             self._sync_live_state(indigo.devices[dev.id])
         except Exception as exc:
             self.logger.debug(f"[{dev.name}] {LIVE_STATE} not seeded: {exc}")
+        # A device that was already offline when the plugin started (its
+        # deviceOnline is False from the last run) shows "unreachable" from
+        # here, not from _mark_offline, whose body runs only on the change.
+        # After the state-list refresh and the write above, so neither undoes it.
+        sync_error_state(self, dev)
         # v3.14: the initial poll + webhook configure moved OFF the lifecycle
         # thread — with several offline devices, plugin startup used to stall
         # for (devices x timeout) seconds doing serial blocking network I/O.
@@ -3438,7 +3647,7 @@ class Plugin(indigo.PluginBase):
                 sent = self._set_output(dev, ip, True)
                 if sent:
                     self._log_activity(f'sent "{dev.name}" on')
-                    dev.updateStateOnServer("onOffState", True)
+                    dev.updateStateOnServer("onOffState", True, clearErrorState=False)
                     note_relay_state(self, dev, True, since=asked)
                 elif sent is not REPLY_LOST:
                     log(f'failed to send on to "{dev.name}"', level="ERROR")
@@ -3451,7 +3660,7 @@ class Plugin(indigo.PluginBase):
                 sent = self._set_output(dev, ip, False)
                 if sent:
                     self._log_activity(f'sent "{dev.name}" off')
-                    dev.updateStateOnServer("onOffState", False)
+                    dev.updateStateOnServer("onOffState", False, clearErrorState=False)
                     note_relay_state(self, dev, False, since=asked)
                 elif sent is not REPLY_LOST:
                     log(f'failed to send off to "{dev.name}"', level="ERROR")
@@ -3466,7 +3675,7 @@ class Plugin(indigo.PluginBase):
                 if sent:
                     label = "on" if new_state else "off"
                     self._log_activity(f'sent "{dev.name}" toggle -> {label}')
-                    dev.updateStateOnServer("onOffState", new_state)
+                    dev.updateStateOnServer("onOffState", new_state, clearErrorState=False)
                     note_relay_state(self, dev, new_state, since=asked)
                 elif sent is not REPLY_LOST:
                     log(f'failed to toggle "{dev.name}"', level="ERROR")
@@ -3498,7 +3707,7 @@ class Plugin(indigo.PluginBase):
 
             if action.deviceAction == indigo.kDeviceAction.TurnOn:
                 if self._light_set(ip, channel_id, on=True, component=component, **once):
-                    dev.updateStateOnServer("onOffState", True)
+                    dev.updateStateOnServer("onOffState", True, clearErrorState=False)
                     self._log_activity(f'sent "{dev.name}" on')
 
             elif action.deviceAction == indigo.kDeviceAction.TurnOff:
@@ -3506,7 +3715,7 @@ class Plugin(indigo.PluginBase):
                     log(f'[{dev.name}] Turn Off blocked - device is locked', level="WARNING")
                     return
                 if self._light_set(ip, channel_id, on=False, component=component, **once):
-                    dev.updateStateOnServer("onOffState", False)
+                    dev.updateStateOnServer("onOffState", False, clearErrorState=False)
                     self._log_activity(f'sent "{dev.name}" off')
 
             elif action.deviceAction == indigo.kDeviceAction.Toggle:
@@ -3515,7 +3724,7 @@ class Plugin(indigo.PluginBase):
                     log(f'[{dev.name}] Toggle to Off blocked - device is locked', level="WARNING")
                     return
                 if self._light_set(ip, channel_id, on=new_state, component=component, **once):
-                    dev.updateStateOnServer("onOffState", new_state)
+                    dev.updateStateOnServer("onOffState", new_state, clearErrorState=False)
                     self._log_activity(f'sent "{dev.name}" toggle -> {"on" if new_state else "off"}')
 
             elif action.deviceAction == indigo.kDeviceAction.SetBrightness:
@@ -3530,8 +3739,8 @@ class Plugin(indigo.PluginBase):
                     return
                 if self._light_set(ip, channel_id, on=(brightness > 0), brightness=brightness,
                                    component=component, **once):
-                    dev.updateStateOnServer("brightnessLevel", brightness)
-                    dev.updateStateOnServer("onOffState", brightness > 0)
+                    dev.updateStateOnServer("brightnessLevel", brightness, clearErrorState=False)
+                    dev.updateStateOnServer("onOffState", brightness > 0, clearErrorState=False)
                     self._log_activity(f'sent "{dev.name}" brightness -> {brightness}%')
 
             elif action.deviceAction == indigo.kDeviceAction.BrightenBy:
@@ -3545,8 +3754,8 @@ class Plugin(indigo.PluginBase):
                 brightness = max(0, min(100, current + step))
                 if self._light_set(ip, channel_id, on=True, brightness=brightness,
                                    component=component, **once):
-                    dev.updateStateOnServer("brightnessLevel", brightness)
-                    dev.updateStateOnServer("onOffState", True)
+                    dev.updateStateOnServer("brightnessLevel", brightness, clearErrorState=False)
+                    dev.updateStateOnServer("onOffState", True, clearErrorState=False)
                     self._log_activity(f'sent "{dev.name}" brighten -> {brightness}%')
 
             elif action.deviceAction == indigo.kDeviceAction.DimBy:
@@ -3568,8 +3777,8 @@ class Plugin(indigo.PluginBase):
                     return
                 if self._light_set(ip, channel_id, on=(brightness > 0), brightness=brightness,
                                    component=component, **once):
-                    dev.updateStateOnServer("brightnessLevel", brightness)
-                    dev.updateStateOnServer("onOffState", brightness > 0)
+                    dev.updateStateOnServer("brightnessLevel", brightness, clearErrorState=False)
+                    dev.updateStateOnServer("onOffState", brightness > 0, clearErrorState=False)
                     self._log_activity(f'sent "{dev.name}" dim -> {brightness}%')
 
         except Exception as exc:
@@ -3632,7 +3841,7 @@ class Plugin(indigo.PluginBase):
                                     **once_if_offline(dev))
             if sent:
                 self._log_activity(f'[{dev.name}] on for {seconds}s')
-                dev.updateStateOnServer("onOffState", True)
+                dev.updateStateOnServer("onOffState", True, clearErrorState=False)
                 note_relay_state(self, dev, True, since=asked)
             elif sent is not REPLY_LOST:
                 log(f'failed to send on for {seconds}s to "{dev.name}"', level="ERROR")
@@ -3667,7 +3876,7 @@ class Plugin(indigo.PluginBase):
             resp = self._rcommand(f"http://{ip}/rpc/Cover.GoToPosition",
                                   params={"id": chan, "pos": pos}, **once_if_offline(dev))
             resp.raise_for_status()
-            dev.updateStateOnServer("targetPosition", pos)
+            dev.updateStateOnServer("targetPosition", pos, clearErrorState=False)
             # Same motor, same reasoning as _cover_cmd above: a blind driven to
             # a position is an action on the house. A blind automated by
             # position alone never calls Cover.Open, so demoting this one would
@@ -3698,7 +3907,7 @@ class Plugin(indigo.PluginBase):
                 params={"id": chan, "slat_pos": tilt}, **once_if_offline(dev)
             )
             resp.raise_for_status()
-            dev.updateStateOnServer("tiltTargetPosition", tilt)
+            dev.updateStateOnServer("tiltTargetPosition", tilt, clearErrorState=False)
             # Slats are driven by the same motor as the blind -- an action on
             # the house, so it keeps its event-log line (see _cover_cmd).
             log(f'[{dev.name}] tilt set to {tilt}%')
@@ -3729,8 +3938,8 @@ class Plugin(indigo.PluginBase):
                          else self._rgbw_set_component(dev, ip))
             if self._light_set(ip, channel_id, on=(brightness > 0), brightness=brightness,
                                component=component, **once_if_offline(dev)):
-                dev.updateStateOnServer("brightnessLevel", brightness)
-                dev.updateStateOnServer("onOffState", brightness > 0)
+                dev.updateStateOnServer("brightnessLevel", brightness, clearErrorState=False)
+                dev.updateStateOnServer("onOffState", brightness > 0, clearErrorState=False)
                 self._log_activity(f'[{dev.name}] brightness set to {brightness}%')
         except Exception as exc:
             log(f'[{action.deviceId}] SetBrightness failed: {exc}', level="ERROR")
@@ -3771,13 +3980,13 @@ class Plugin(indigo.PluginBase):
                     level="WARNING")
                 return
             resp.raise_for_status()
-            dev.updateStateOnServer("onOffState",     True)
-            dev.updateStateOnServer("brightnessLevel", br)
-            dev.updateStateOnServer("redLevel",        r)
-            dev.updateStateOnServer("greenLevel",      g)
-            dev.updateStateOnServer("blueLevel",       b)
-            dev.updateStateOnServer("whiteLevel",      w)
-            dev.updateStateOnServer("colorMode",       "color")
+            dev.updateStateOnServer("onOffState",     True, clearErrorState=False)
+            dev.updateStateOnServer("brightnessLevel", br, clearErrorState=False)
+            dev.updateStateOnServer("redLevel",        r, clearErrorState=False)
+            dev.updateStateOnServer("greenLevel",      g, clearErrorState=False)
+            dev.updateStateOnServer("blueLevel",       b, clearErrorState=False)
+            dev.updateStateOnServer("whiteLevel",      w, clearErrorState=False)
+            dev.updateStateOnServer("colorMode",       "color", clearErrorState=False)
             self._log_activity(f'[{dev.name}] color set R={r} G={g} B={b} W={w} @{br}%')
         except Exception as exc:
             log(f'[{action.deviceId}] SetColor failed: {exc}', level="ERROR")
@@ -3830,6 +4039,7 @@ class Plugin(indigo.PluginBase):
                     self._manage_links()
                 self._apply_link_updates(now)
                 self._sync_live_states(now)
+                sync_error_states(self)         # backstop: no write when settled
                 if (now - self._price_checked) >= 60:
                     self._price_checked = now
                     self._start_price_light()
@@ -4062,7 +4272,8 @@ class Plugin(indigo.PluginBase):
     def _restart_energy_count(self, dev):
         """A replacement Shelly's energy counter starts from its own total, not
         the old one's. Drop this device's day and month baselines (and any
-        pending or undo record) so the next reading becomes the new baseline:
+        pending or undo record, and what a counter reset carried over) so the
+        next reading becomes the new baseline:
         today's and this month's figures then count from the swap, instead of
         jumping by the difference between the two counters or going through
         the two-strike counter-reset warnings. History rows are kept."""
@@ -4072,7 +4283,7 @@ class Plugin(indigo.PluginBase):
             if not isinstance(entry, dict):
                 return False
             for field in ("day_baseline_wh", "month_baseline_wh",
-                          "pending_reset_wh", "reset_undo"):
+                          "pending_reset_wh", "reset_undo") + ENERGY_CARRY_KEYS:
                 entry.pop(field, None)
         self._save_energy_data()
         self._log_activity(f'"{dev.name}": energy counted afresh from the replacement Shelly')
@@ -4791,7 +5002,9 @@ class Plugin(indigo.PluginBase):
 
                     plugin.last_seen[dev_id] = time.time()
                     if not target.states.get("deviceOnline", True):
-                        target.updateStateOnServer("deviceOnline", True)
+                        target.updateStateOnServer("deviceOnline", True,
+                                                   clearErrorState=False)
+                        sync_error_state(plugin, target)
                         plugin._note_back_online(target.name, " (webhook)")
 
                     # Event application lives in Plugin._apply_webhook_event
@@ -6153,13 +6366,16 @@ class Plugin(indigo.PluginBase):
         self._identity_bad[dev_id]    = found_mac
         self._identity_bad_ip[dev_id] = ip
         drop_bound_set(self)                # a flag counts at once (N2)
+        sync_error_state(self, dev_id)      # shown as "wrong device"
         return True
 
     def _identity_cleared(self, dev):
-        self._identity_bad.pop(dev.id, None)
+        was_flagged = self._identity_bad.pop(dev.id, None) is not None
         self._identity_bad_ip.pop(dev.id, None)
         drop_bound_set(self)                # a flag counts at once (N2)
         self._identity_warned = {k for k in self._identity_warned if k[0] != dev.id}
+        if was_flagged:
+            sync_error_state(self, dev)     # "wrong device" goes with the flag
 
     def _command_ip(self, dev, what="command"):
         """The address to send a command to, "" when none is set, or None to
@@ -7437,7 +7653,10 @@ class Plugin(indigo.PluginBase):
         else:
             kv = [k for k in kv if k["key"] != "sensorValue"]
         if kv:
-            dev.updateStatesOnServer(kv)
+            # The gateway answers for a sensor that has itself gone quiet, so
+            # this write runs on every poll of an "unreachable" sensor: the
+            # error is kept, and _mark_online below clears it when it is over.
+            write_states_keeping_error(dev, kv)
         if extra:
             self._capture_unhandled_fields(dev, extra)
         hours = self._pref_int(self.pluginPrefs, "battery_stale_hours", self.BLU_STALE_HOURS_DEFAULT)
@@ -8345,7 +8564,9 @@ class Plugin(indigo.PluginBase):
             if failed is None:
                 failed = self._fw_write_failed = set()
             try:
-                dev.updateStatesOnServer(firmware_changed)
+                # The sweep never touches the online verdict, so it never
+                # touches the error either.
+                write_states_keeping_error(dev, firmware_changed)
                 failed.discard(dev.id)
             except Exception as exc:
                 if dev.id not in failed:           # said once, not every sweep
@@ -9186,7 +9407,10 @@ class Plugin(indigo.PluginBase):
         # health check to attempt repair afresh next cycle (clears any back-off).
         self.webhook_repair_fails.pop(dev.id, None)
         if not dev.states.get("deviceOnline", True):
-            dev.updateStateOnServer("deviceOnline", True)
+            # The owner clears "unreachable" from the state just written, and
+            # leaves any error that is not the plugin's own.
+            dev.updateStateOnServer("deviceOnline", True, clearErrorState=False)
+            sync_error_state(self, dev)
             self._note_back_online(dev.name)
         # Finding 165: Device Came Back Online, once, and only for a device
         # whose Device Went Offline fired in this run. Not at plugin start for
@@ -9328,7 +9552,10 @@ class Plugin(indigo.PluginBase):
 
         for state_key, state_val in pending:
             try:
-                dev.updateStateOnServer(state_key, state_val)
+                # clearErrorState=False: the detail sweep and the Bluetooth
+                # sensor poll come through here for a device that reads
+                # offline, and must not clear its "unreachable".
+                dev.updateStateOnServer(state_key, state_val, clearErrorState=False)
             except Exception as e:
                 if self.debug:
                     log(f'[{dev.name}] dynamic state {state_key!r} write failed: {e}', level="WARNING")
@@ -9404,7 +9631,11 @@ class Plugin(indigo.PluginBase):
         if _dev_stopped(self, dev.id):
             return
         if dev.states.get("deviceOnline", True):
-            dev.updateStateOnServer("deviceOnline", False)
+            # clearErrorState=False: this write must not clear "wrong device".
+            # The error is set AFTER it, by the one owner, from the state
+            # just written (sync_error_state reads the device afresh).
+            dev.updateStateOnServer("deviceOnline", False, clearErrorState=False)
+            sync_error_state(self, dev)
             if not dev.pluginProps.get("suppress_offline_alerts", False):
                 # v3.20.0: the trigger fires now; the log line waits a few
                 # minutes so that several devices dropping together are
@@ -9810,6 +10041,14 @@ class Plugin(indigo.PluginBase):
                     entry["day_baseline_wh"]   = undo["day_baseline_wh"]
                     entry["month_baseline_wh"] = undo.get("month_baseline_wh",
                                                           undo["day_baseline_wh"])
+                    # v4.7.0: and the carries as they were BEFORE that reset
+                    # (nothing, unless a real reset came earlier the same
+                    # day). The use the "reset" carried over is inside the
+                    # old baselines' figures again, so keeping its carry
+                    # would count it twice.
+                    for carry_key in ENERGY_CARRY_KEYS:
+                        set_energy_carry(entry, carry_key,
+                                         energy_carry_wh(undo, carry_key))
                     entry.pop("reset_undo", None)
                     self._energy_dirty = True
                     log(f"[dev {dev_id}] cumulative energy is back to {total_wh:.1f} Wh — "
@@ -9844,6 +10083,18 @@ class Plugin(indigo.PluginBase):
             is_low        = (have_baseline and
                              total_wh < entry.get("day_baseline_wh", 0) - ENERGY_JITTER_WH)
             if is_low:
+                # The last good figures count only for the day and month they
+                # were worked out in. Yesterday's total is not today's. A file
+                # from before last_kwh_date goes by the baseline's own dates.
+                # One test for both strikes: the first returns the figures it
+                # allows, the second carries them on.
+                if figures_day:
+                    day_ok   = figures_day >= today_str
+                    month_ok = figures_day[:7] >= month_str
+                else:
+                    month_s  = str(entry.get("month_date") or "")
+                    day_ok   = day_current
+                    month_ok = month_s >= month_str and not _too_far_ahead(month_s, today_str)
                 pending = entry.get("pending_reset_wh")
                 if pending is None:
                     # First strike — suspect, not yet believed.
@@ -9853,41 +10104,55 @@ class Plugin(indigo.PluginBase):
                         f"({total_wh:.1f} Wh < baseline {entry.get('day_baseline_wh', 0):.1f} Wh) — "
                         f"holding for confirmation, energy preserved this poll",
                         level="WARNING")
-                    # The last good figures, but only for the day and month they
-                    # were worked out in. Yesterday's total is not today's. A file
-                    # from before last_kwh_date goes by the baseline's own dates.
-                    if figures_day:
-                        day_ok   = figures_day >= today_str
-                        month_ok = figures_day[:7] >= month_str
-                    else:
-                        month_s  = str(entry.get("month_date") or "")
-                        day_ok   = day_current
-                        month_ok = month_s >= month_str and not _too_far_ahead(month_s, today_str)
                     return (entry.get("last_today_kwh", 0.0) if day_ok else None,
                             entry.get("last_month_kwh", 0.0) if month_ok else None)
-                # Second strike — believe it and re-baseline both windows.
-                log(f"[dev {dev_id}] cumulative energy still low ({total_wh:.1f} Wh) — "
-                    f"treating as a genuine counter reset and re-baselining",
-                    level="WARNING")
+                # Second strike: believe it. Both baselines move to the new
+                # low total, and (v4.7.0) what today and this month had
+                # reached is carried beside them, so the figures carry on
+                # instead of starting again at 0. Each carry is the last good
+                # figure, and only when that figure belongs to today or to
+                # this month. It is SET, not added: the last good figure
+                # already holds any carry from a reset earlier the same day.
+                # The Wh the new counter added between the reset and this
+                # reading are not counted (the baseline is this reading), as
+                # before.
+                day_carry   = (energy_carry_wh(entry, "last_today_kwh") * 1000.0
+                               if day_ok else 0.0)
+                month_carry = (energy_carry_wh(entry, "last_month_kwh") * 1000.0
+                               if month_ok else 0.0)
                 entry.pop("pending_reset_wh", None)
                 if entry.get("day_date") == today_str:
+                    # What to put back should the "reset" turn out a glitch:
+                    # the baselines, and the carries as they are now, before
+                    # this reset (0 unless a real reset came earlier today).
                     entry["reset_undo"] = {
                         "date":              today_str,
                         "day_baseline_wh":   entry.get("day_baseline_wh", total_wh),
                         "month_baseline_wh": entry.get("month_baseline_wh",
                                                        entry.get("day_baseline_wh", total_wh)),
+                        "day_carry_wh":      energy_carry_wh(entry, "day_carry_wh"),
+                        "month_carry_wh":    energy_carry_wh(entry, "month_carry_wh"),
                     }
                 entry["day_baseline_wh"]   = total_wh
                 entry["day_date"]          = today_str
                 entry["month_baseline_wh"] = total_wh
                 entry["month_date"]        = month_str
-                entry["last_today_kwh"]    = 0.0
-                entry["last_month_kwh"]    = 0.0
+                set_energy_carry(entry, "day_carry_wh", day_carry)
+                set_energy_carry(entry, "month_carry_wh", month_carry)
+                today_kwh = day_carry / 1000.0
+                month_kwh = month_carry / 1000.0
+                entry["last_today_kwh"]    = today_kwh
+                entry["last_month_kwh"]    = month_kwh
                 entry["last_kwh_date"]     = today_str
                 entry["last_total_wh"]     = total_wh
                 self.energy_data[key]      = entry
                 self._energy_dirty         = True
-                return 0.0, 0.0
+                log(f"[dev {dev_id}] the Shelly's energy counter has started again "
+                    f"(it reads {total_wh:.1f} Wh, and a second reading confirms it). "
+                    f"Today's and this month's figures carry on from "
+                    f"{today_kwh:.3f} kWh and {month_kwh:.3f} kWh.",
+                    level="WARNING")
+                return today_kwh, month_kwh
             # Reading is back at or above the baseline — any suspicion was a glitch.
             entry.pop("pending_reset_wh", None)
 
@@ -9933,11 +10198,14 @@ class Plugin(indigo.PluginBase):
                 entry["day_date"]          = today_str
                 entry["month_baseline_wh"] = total_base
                 entry["month_date"]        = month_str
+                for carry_key in ENERGY_CARRY_KEYS:   # a new day and a new month
+                    entry.pop(carry_key, None)
                 self._energy_dirty         = True
 
             if "day_baseline_wh" not in entry:
                 entry["day_baseline_wh"] = total_wh
                 entry["day_date"]        = today_str
+                entry.pop("day_carry_wh", None)       # a new day's baseline
                 self._energy_dirty       = True
             elif have_baseline and not day_current:
                 # v3.12: this device MISSED its _midnight_reset (offline at the
@@ -9947,7 +10215,9 @@ class Plugin(indigo.PluginBase):
                 # Roll over in place: bank the elapsed period as one history
                 # row against the recorded day_date (best effort — includes any
                 # post-midnight usage up to now), then re-baseline.
-                stale_kwh = max(0.0, (total_wh - entry.get("day_baseline_wh", total_wh)) / 1000.0)
+                # v4.7.0: the day's whole figure, so with what a counter reset
+                # that day carried over.
+                stale_kwh = energy_figure_kwh(entry, "day", total_wh)
                 # v3.16.2: only bank a history row if the gap is plausibly ONE day's
                 # absence. A device offline for weeks (live example: an appliance
                 # plug sat on a 04-May baseline while offline) would otherwise
@@ -9970,11 +10240,13 @@ class Plugin(indigo.PluginBase):
                         level="WARNING")
                 entry["day_baseline_wh"] = total_wh
                 entry["day_date"]        = today_str
+                entry.pop("day_carry_wh", None)       # the carry was that day's
                 self._energy_dirty       = True
 
             if "month_baseline_wh" not in entry:
                 entry["month_baseline_wh"] = total_wh
                 entry["month_date"]        = month_str
+                entry.pop("month_carry_wh", None)     # a new month's baseline
                 self._energy_dirty         = True
             elif (str(entry.get("month_date") or "") < month_str
                   or _too_far_ahead(entry.get("month_date"), today_str)):
@@ -9982,10 +10254,13 @@ class Plugin(indigo.PluginBase):
                 # month written while the clock read wrong.
                 entry["month_baseline_wh"] = total_wh
                 entry["month_date"]        = month_str
+                entry.pop("month_carry_wh", None)     # the carry was that month's
                 self._energy_dirty         = True
 
-            today_kwh = max(0.0, (total_wh - entry["day_baseline_wh"])   / 1000.0)
-            month_kwh = max(0.0, (total_wh - entry["month_baseline_wh"]) / 1000.0)
+            # v4.7.0: each figure is its carry plus what the counter has added
+            # since the baseline. No carry (no reset this period) adds nothing.
+            today_kwh = energy_figure_kwh(entry, "day", total_wh)
+            month_kwh = energy_figure_kwh(entry, "month", total_wh)
             # Remembered so a pending (unconfirmed) counter reset can return the
             # last known-good pair instead of fabricating a 0.
             entry["last_today_kwh"] = today_kwh
@@ -10174,7 +10449,8 @@ class Plugin(indigo.PluginBase):
                         # Written while the clock read wrong: no day to bank.
                         self._say_future_energy_date(day_date, today_str)
                     elif base is not None and day_date:
-                        yesterday_kwh = max(0.0, (total_wh - base) / 1000.0)
+                        # v4.7.0: the day's whole figure, with its carry.
+                        yesterday_kwh = energy_figure_kwh(entry, "day", total_wh)
                         banked_days   = _days_between(day_date, today_str)
                         if banked_days is not None and 0 < banked_days <= STALE_BANK_MAX_DAYS:
                             entry.setdefault("history", []).append({
@@ -10188,18 +10464,20 @@ class Plugin(indigo.PluginBase):
 
                     entry["day_baseline_wh"] = total_wh
                     entry["day_date"]        = today_str
+                    entry.pop("day_carry_wh", None)   # the carry was yesterday's
                     month_s   = str(entry.get("month_date") or "")
                     month_old = month_s < month_str or _too_far_ahead(month_s, today_str)
                     if "month_baseline_wh" not in entry or month_old:
                         month_rolled = month_old
                         entry["month_baseline_wh"] = total_wh
                         entry["month_date"]        = month_str
+                        entry.pop("month_carry_wh", None)   # and that month's
                         self._log_activity(f'[{dev.name}] Monthly baseline reset for {month_str}')
                     # The figures the reading gives now, dated, so a held low
-                    # reading later today never shows yesterday's total.
+                    # reading later today never shows yesterday's total. The
+                    # month's keeps its carry until the month turns.
                     entry["last_today_kwh"] = 0.0
-                    entry["last_month_kwh"] = max(
-                        0.0, (total_wh - entry["month_baseline_wh"]) / 1000.0)
+                    entry["last_month_kwh"] = energy_figure_kwh(entry, "month", total_wh)
                     entry["last_kwh_date"]  = today_str
                     entry["last_total_wh"]  = total_wh
                     self.energy_data[key] = entry
@@ -10214,7 +10492,8 @@ class Plugin(indigo.PluginBase):
                     kv = energy_state_list(0.0, 0.0 if month_rolled else None)
                     kv += energy_date_list(dev.states, 0.0, today_str)
                     try:
-                        dev.updateStatesOnServer(kv)
+                        # Not a reading that says the device is itself again.
+                        write_states_keeping_error(dev, kv)
                     except Exception as exc:
                         self.logger.debug(
                             f"[{dev.name}] Midnight: today's energy not written: {exc}")

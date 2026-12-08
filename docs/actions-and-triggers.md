@@ -61,7 +61,7 @@ Create a new trigger and set its type to one of these under **Shelly Direct**.
 A few notes:
 
 - On a relay, only a button wired to input 0 counts. On a Shelly with several outputs, it runs the trigger for the first output's device.
-- **Device Went Offline** does not run for a relay with **Suppress Offline Alerts** ticked.
+- **Device Went Offline** does not run for a relay with **Suppress Offline Alerts** ticked. Nor is that relay shown in red while it is offline.
 - **Several Devices Offline Together** runs once for the group. **Device Went Offline** still runs for each of them.
 - **Device Came Back Online** runs once each time a device comes back. It runs only for a device **Device Went Offline** ran for since the plugin started, so it does not run as every device answers after a restart, nor for a relay with **Suppress Offline Alerts** ticked.
 - **Power Back Within Limit** runs once each time the power comes back down, so each **High Power Alert** has one to match it.

@@ -9,6 +9,8 @@ Each Shelly you add becomes one Indigo device, or one for each output on a Shell
 
 Every device also has a **Device Online** state, which is true while the Shelly is answering and false once it has stopped.
 
+A device whose Shelly has stopped answering is also shown in red in Indigo's device list, with the word `unreachable` in place of its usual state. A device whose address is being answered by a different Shelly is shown in red with the words `wrong device`. Both go by themselves when the device is itself again. This is Indigo's own error state, not a state of the plugin's, so there is nothing new to put in a trigger: use **Device Online**, or the **Device Went Offline** trigger, as before. A relay with **Suppress Offline Alerts** ticked is not shown in red when it goes offline, and a BLU button or remote never is, because it sleeps between presses.
+
 A relay, blind, dimmer, RGBW or energy meter also has a **Shelly Reports a Fault** state (state name `deviceErrors`). It holds any fault the Shelly itself reports, in plain words, such as "too hot" or "over its power limit and voltage too high", and is blank when there is none. It changes only when the fault does, from the plugin's regular check of the Shelly, and the Event Log has one warning when a fault appears and one line when it clears. A trigger of Indigo's own type **Device State Changed** can watch it.
 
 ## Live Connection to Indigo
@@ -188,7 +190,7 @@ Shelly's flood sensors have no thermometer, so the Flood Sensor has no temperatu
 
 ## Battery sensors and Device Online
 
-The H&T, Smoke and Flood only speak when something changes, so they are not marked offline until nothing has been heard from them for 12 hours. You can change that in the plugin's **Battery Sensor Stale Threshold** setting.
+The H&T, Smoke and Flood only speak when something changes, so they are not marked offline, or shown in red as `unreachable`, until nothing has been heard from them for 12 hours. You can change that in the plugin's **Battery Sensor Stale Threshold** setting. A sensor you have just added reads offline, and so shows `unreachable`, until its first message arrives.
 
 Their battery level arrives with each message, so on a Smoke or Flood that has never gone off it stays blank until the first alarm or all-clear. If you set a sensor up before version 4.3.0, press its button to wake it and choose **Plugins → Shelly Direct → Reconfigure Webhooks (All Devices)**, so it starts sending its battery level.
 

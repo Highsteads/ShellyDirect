@@ -1,0 +1,455 @@
+#! /usr/bin/env python
+# -*- coding: utf-8 -*-
+# Filename:    test_energy_carries_after_reset.py
+# Description: Today's and this month's energy carry on after a Shelly's
+#              lifetime counter really starts again (v4.7.0). On the second
+#              strike of the two-strike rule the baselines move to the new
+#              low total, and what the day and the month had reached is kept
+#              beside them as day_carry_wh and month_carry_wh, so each figure
+#              is carry + (total - baseline). A carry is dropped when its
+#              period turns, is banked with the day's history row, and is put
+#              back as it was when the "reset" turns out to be a glitch.
+#
+#              NOT PROVEN ON HARDWARE. Nobody has reset a real Shelly's
+#              counter for this. Every reading below is arithmetic made up
+#              from the design brief (a counter at 500 kWh that drops to a
+#              few Wh), not a recording of a device. These tests show the
+#              sums are right, not that a Shelly behaves this way.
+#
+#              Driven through the real _calc_energy, _midnight_reset and
+#              _restart_energy_count, with the clock pinned.
+# Author:      CliveS & Claude Fable 5.2
+# Date:        08-12-2026
+# Version:     1.0
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+
+import pytest
+
+from test_energy_day_figures import Clock, _Dev, make_plugin
+
+DAY   = "2026-12-08"
+MONTH = "2026-12"
+
+
+@pytest.fixture
+def lines(plugin_mod, monkeypatch):
+    out = []
+    monkeypatch.setattr(plugin_mod, "log",
+                        lambda msg, level="INFO": out.append((str(level).upper(), str(msg))))
+    return out
+
+
+def _warnings(lines):
+    return [m for lvl, m in lines if lvl == "WARNING"]
+
+
+def rig(plugin_mod, monkeypatch, day=DAY, devices=()):
+    """A plugin whose device 1 has used 3 kWh today and 43 kWh this month:
+    the day began at 500,000 Wh, the month at 460,000 Wh, and the counter
+    now reads 503,000 Wh."""
+    clock = Clock(monkeypatch, plugin_mod, day)
+    p = make_plugin(plugin_mod, monkeypatch, devices)
+    p.energy_data["1"] = {"day_baseline_wh": 500_000.0, "day_date": day,
+                          "month_baseline_wh": 460_000.0, "month_date": day[:7]}
+    assert p._calc_energy(1, 503_000.0) == (3.0, 43.0)
+    return p, clock
+
+
+def real_reset(p, second=4.0):
+    """The counter starts again: one low reading held, a second believed."""
+    p._calc_energy(1, 0.0)
+    return p._calc_energy(1, second)
+
+
+# ── the figures carry on ─────────────────────────────────────────────────────
+
+def test_today_and_the_month_carry_on_across_a_confirmed_reset(plugin_mod, monkeypatch, lines):
+    p, _clock = rig(plugin_mod, monkeypatch)
+    assert p._calc_energy(1, 0.0) == (3.0, 43.0), "strike one: the last good figures"
+    assert p._calc_energy(1, 4.0) == (3.0, 43.0), "strike two: carried, not 0 and 0"
+    entry = p.energy_data["1"]
+    assert entry["day_baseline_wh"] == 4.0 and entry["month_baseline_wh"] == 4.0
+    assert entry["day_carry_wh"] == 3000.0 and entry["month_carry_wh"] == 43000.0
+    assert entry["last_today_kwh"] == 3.0 and entry["last_month_kwh"] == 43.0
+    today, month = p._calc_energy(1, 254.0)
+    assert today == pytest.approx(3.25) and month == pytest.approx(43.25)
+    assert p._energy_dirty is True, "saved soon, so a crash does not lose the carry"
+
+
+def test_the_figures_never_step_down_across_the_reset(plugin_mod, monkeypatch, lines):
+    """Strike one, strike two, the readings after it, and a late older status
+    a little under the new baseline: neither figure ever goes backwards."""
+    p, _clock = rig(plugin_mod, monkeypatch)
+    seen = [(3.0, 43.0)]
+    for total in (0.0, 4.0, 4.0, 3.5, 60.0, 59.0, 1004.0):
+        seen.append(tuple(p._calc_energy(1, total)))
+    for before, after in zip(seen, seen[1:]):
+        assert after[0] >= before[0] and after[1] >= before[1], seen
+    assert seen[-1] == pytest.approx((4.0, 44.0))
+
+
+def test_a_total_under_the_baseline_takes_nothing_from_the_carry(plugin_mod):
+    """The figure is the carry plus what the counter ADDED: a total read
+    below the baseline adds nothing, it does not eat into the carried use."""
+    entry = {"day_baseline_wh": 100.0, "day_carry_wh": 3000.0}
+    assert plugin_mod.energy_figure_kwh(entry, "day", 40.0) == 3.0
+    assert plugin_mod.energy_figure_kwh(entry, "day", 600.0) == 3.5
+    assert plugin_mod.energy_figure_kwh({"month_baseline_wh": 100.0}, "month", 600.0) == 0.5
+
+
+def test_the_carry_survives_a_restart(plugin_mod, monkeypatch, lines):
+    """The energy file is JSON: the carries go out and come back as numbers."""
+    p, _clock = rig(plugin_mod, monkeypatch)
+    real_reset(p)
+    p.energy_data = json.loads(json.dumps(p.energy_data))
+    today, month = p._calc_energy(1, 504.0)
+    assert today == pytest.approx(3.5) and month == pytest.approx(43.5)
+
+
+def test_the_second_strike_says_what_happened_in_plain_words(plugin_mod, monkeypatch, lines):
+    p, _clock = rig(plugin_mod, monkeypatch)
+    p._calc_energy(1, 0.0)
+    before = len(_warnings(lines))
+    p._calc_energy(1, 4.0)
+    said = _warnings(lines)[before:]
+    assert len(said) == 1, "one line for the reset, not one a poll"
+    line = said[0]
+    assert "counter has started again" in line
+    assert "carry on from 3.000 kWh and 43.000 kWh" in line
+    assert line.isascii()
+    for _ in range(5):
+        p._calc_energy(1, 10.0)
+    assert len(_warnings(lines)) == before + 1
+
+
+# ── the date beside the figure ───────────────────────────────────────────────
+
+def test_the_energy_date_still_matches_the_figure(plugin_mod, monkeypatch, lines):
+    p, _clock = rig(plugin_mod, monkeypatch)
+    for total in (0.0, 4.0, 254.0):
+        figures = p._calc_energy(1, total)
+        assert figures.day == DAY, "the carried figure is today's"
+    assert plugin_mod.energy_figure_day(p, 1) == DAY
+
+
+# ── dropped when the period turns ────────────────────────────────────────────
+
+def test_the_timed_midnight_reset_banks_the_carry_and_drops_the_days(
+        plugin_mod, monkeypatch, lines):
+    dev = _Dev(dev_id=1)
+    p, clock = rig(plugin_mod, monkeypatch, devices=[dev])
+    real_reset(p)                                   # baseline 4 Wh, 3 kWh carried
+    p.total = 1004.0                                # 1 kWh more by midnight
+    clock.set("2026-12-09")
+    p._midnight_reset("2026-12-09")
+    entry = p.energy_data["1"]
+    assert entry["history"] == [{"date": DAY, "kwh": 4.0}], "the day's whole figure"
+    assert "day_carry_wh" not in entry, "the carry was yesterday's"
+    assert entry["month_carry_wh"] == 43000.0, "the month has not turned"
+    assert entry["last_today_kwh"] == 0.0
+    assert entry["last_month_kwh"] == pytest.approx(44.0)
+    today, month = p._calc_energy(1, 1504.0)
+    assert today == pytest.approx(0.5) and month == pytest.approx(44.5)
+
+
+def test_a_missed_midnight_banks_the_carry_and_drops_the_days(plugin_mod, monkeypatch, lines):
+    """The plug was off at midnight, so the next reading rolls the day over
+    in place: the row banked for yesterday includes what the reset carried."""
+    p, clock = rig(plugin_mod, monkeypatch)
+    real_reset(p)
+    clock.set("2026-12-09")
+    today, month = p._calc_energy(1, 1004.0)
+    entry = p.energy_data["1"]
+    assert entry["history"] == [{"date": DAY, "kwh": 4.0}]
+    assert "day_carry_wh" not in entry and entry["month_carry_wh"] == 43000.0
+    assert today == 0.0 and month == pytest.approx(44.0)
+
+
+def test_the_timed_reset_at_the_months_turn_drops_the_month_carry(
+        plugin_mod, monkeypatch, lines):
+    dev = _Dev(dev_id=1)
+    p, clock = rig(plugin_mod, monkeypatch, day="2026-12-31", devices=[dev])
+    real_reset(p)
+    p.total = 1004.0
+    clock.set("2027-01-01")
+    p._midnight_reset("2027-01-01")
+    entry = p.energy_data["1"]
+    assert entry["history"] == [{"date": "2026-12-31", "kwh": 4.0}]
+    assert "day_carry_wh" not in entry and "month_carry_wh" not in entry
+    assert entry["last_month_kwh"] == 0.0
+    assert p._calc_energy(1, 1504.0) == (0.5, 0.5)
+
+
+def test_a_missed_midnight_at_the_months_turn_drops_the_month_carry(
+        plugin_mod, monkeypatch, lines):
+    p, clock = rig(plugin_mod, monkeypatch, day="2026-12-31")
+    real_reset(p)
+    clock.set("2027-01-01")
+    assert p._calc_energy(1, 1004.0) == (0.0, 0.0)
+    entry = p.energy_data["1"]
+    assert "day_carry_wh" not in entry and "month_carry_wh" not in entry
+    assert p._calc_energy(1, 1504.0) == (0.5, 0.5)
+
+
+def test_a_first_baseline_never_inherits_a_carry(plugin_mod, monkeypatch, lines):
+    """An entry with carries and no baselines cannot be made by the plugin
+    (a replaced Shelly drops both), but a hand-edited file could hold one:
+    a new day's and a new month's baseline start with nothing carried."""
+    Clock(monkeypatch, plugin_mod, DAY)
+    p = make_plugin(plugin_mod, monkeypatch)
+    p.energy_data["1"] = {"day_carry_wh": 3000.0, "month_carry_wh": 43000.0}
+    assert p._calc_energy(1, 1000.0) == (0.0, 0.0)
+    assert not set(plugin_mod.ENERGY_CARRY_KEYS) & set(p.energy_data["1"])
+    p.energy_data["2"] = {"day_carry_wh": 3000.0, "month_carry_wh": 43000.0}
+    p._tick_last = 1.0
+    assert p._calc_energy(2, 0.0) == (0.0, 0.0)             # a first 0 is held
+    p._tick_last = 2.0
+    assert p._calc_energy(2, 300.0) == (0.3, 0.3)           # and agreed with
+    assert not set(plugin_mod.ENERGY_CARRY_KEYS) & set(p.energy_data["2"])
+
+
+# ── figures from another day or month are not carried ────────────────────────
+
+def test_a_reset_after_midnight_carries_nothing_for_today(plugin_mod, monkeypatch, lines):
+    """The last figures are yesterday's (the plug was off at midnight, and
+    its counter was cleared before it was next read): yesterday's 3 kWh is
+    not today's, but the month's 43 kWh still belongs to this month."""
+    p, clock = rig(plugin_mod, monkeypatch)
+    clock.set("2026-12-09")
+    assert p._calc_energy(1, 0.0) == (None, 43.0)
+    figures = p._calc_energy(1, 4.0)
+    assert figures == (0.0, 43.0) and figures.day == "2026-12-09"
+    entry = p.energy_data["1"]
+    assert "day_carry_wh" not in entry and entry["month_carry_wh"] == 43000.0
+    assert "reset_undo" not in entry
+    today, month = p._calc_energy(1, 504.0)
+    assert today == pytest.approx(0.5) and month == pytest.approx(43.5)
+
+
+def test_a_reset_in_a_new_month_carries_nothing_at_all(plugin_mod, monkeypatch, lines):
+    p, clock = rig(plugin_mod, monkeypatch, day="2026-12-31")
+    clock.set("2027-01-01")
+    assert p._calc_energy(1, 0.0) == (None, None)
+    assert p._calc_energy(1, 4.0) == (0.0, 0.0)
+    entry = p.energy_data["1"]
+    assert "day_carry_wh" not in entry and "month_carry_wh" not in entry
+
+
+def test_a_file_with_no_figure_date_goes_by_the_baselines_own_dates(
+        plugin_mod, monkeypatch, lines):
+    """An entry from before last_kwh_date was kept: the same fallback the
+    first strike uses decides what the second strike may carry."""
+    Clock(monkeypatch, plugin_mod, DAY)
+    p = make_plugin(plugin_mod, monkeypatch)
+    p.energy_data["1"] = {"day_baseline_wh": 500_000.0, "day_date": "2026-12-07",
+                          "month_baseline_wh": 460_000.0, "month_date": MONTH,
+                          "last_today_kwh": 3.0, "last_month_kwh": 43.0}
+    assert p._calc_energy(1, 0.0) == (None, 43.0)
+    assert p._calc_energy(1, 4.0) == (0.0, 43.0)
+    assert "day_carry_wh" not in p.energy_data["1"]
+
+
+# ── the undo: a "reset" that was a glitch ────────────────────────────────────
+
+def test_a_glitch_with_no_earlier_reset_puts_the_carries_back_to_nothing(
+        plugin_mod, monkeypatch, lines):
+    """Two phantom zeros commit a reset and carry 3 kWh. The real counter
+    then comes back: the old baselines return, and the carry must go, or the
+    3 kWh would be counted twice (6.1, not 3.1)."""
+    p, _clock = rig(plugin_mod, monkeypatch)
+    p._calc_energy(1, 0.0)
+    assert p._calc_energy(1, 0.0) == (3.0, 43.0)
+    undo = p.energy_data["1"]["reset_undo"]
+    assert undo["day_carry_wh"] == 0.0 and undo["month_carry_wh"] == 0.0
+    today, month = p._calc_energy(1, 503_100.0)
+    assert today == pytest.approx(3.1) and month == pytest.approx(43.1)
+    entry = p.energy_data["1"]
+    assert entry["day_baseline_wh"] == 500_000.0 and entry["month_baseline_wh"] == 460_000.0
+    assert "day_carry_wh" not in entry and "month_carry_wh" not in entry
+    assert "reset_undo" not in entry
+
+
+def test_a_glitch_after_a_real_reset_the_same_day_brings_the_first_carries_back(
+        plugin_mod, monkeypatch, lines):
+    """A real reset in the morning (3 kWh carried, new baseline 200 Wh), a
+    further 1 kWh used, then a glitch in the afternoon that commits a second
+    "reset". When the counter comes back the morning's baseline AND the
+    morning's carries return: 3 + (1300 - 200) / 1000 = 4.1 kWh."""
+    p, _clock = rig(plugin_mod, monkeypatch)
+    assert real_reset(p, second=200.0) == (3.0, 43.0)
+    today, month = p._calc_energy(1, 1200.0)
+    assert today == pytest.approx(4.0) and month == pytest.approx(44.0)
+    p._calc_energy(1, 0.0)                                  # the glitch, strike one
+    today, month = p._calc_energy(1, 0.0)                   # and strike two
+    assert today == pytest.approx(4.0) and month == pytest.approx(44.0)
+    entry = p.energy_data["1"]
+    assert entry["day_carry_wh"] == pytest.approx(4000.0)
+    assert entry["reset_undo"]["day_baseline_wh"] == 200.0
+    assert entry["reset_undo"]["day_carry_wh"] == 3000.0
+    assert entry["reset_undo"]["month_carry_wh"] == 43000.0
+    today, month = p._calc_energy(1, 1300.0)                # the real counter again
+    assert today == pytest.approx(4.1) and month == pytest.approx(44.1)
+    entry = p.energy_data["1"]
+    assert entry["day_baseline_wh"] == 200.0
+    assert entry["day_carry_wh"] == 3000.0 and entry["month_carry_wh"] == 43000.0
+    assert "reset_undo" not in entry
+
+
+def test_an_undo_record_written_before_carries_existed_restores_none(
+        plugin_mod, monkeypatch, lines):
+    """A reset committed under 4.6.3 and undone after the update: its undo
+    record has no carry keys, and absent means nothing was carried."""
+    Clock(monkeypatch, plugin_mod, DAY)
+    p = make_plugin(plugin_mod, monkeypatch)
+    p.energy_data["1"] = {
+        "day_baseline_wh": 0.0, "day_date": DAY,
+        "month_baseline_wh": 0.0, "month_date": MONTH,
+        "last_today_kwh": 0.0, "last_month_kwh": 0.0, "last_kwh_date": DAY,
+        "last_total_wh": 0.0,
+        "reset_undo": {"date": DAY, "day_baseline_wh": 500_000.0,
+                       "month_baseline_wh": 460_000.0}}
+    today, month = p._calc_energy(1, 503_100.0)
+    assert today == pytest.approx(3.1) and month == pytest.approx(43.1)
+    assert not set(plugin_mod.ENERGY_CARRY_KEYS) & set(p.energy_data["1"])
+
+
+def test_an_undo_record_does_not_outlive_its_day(plugin_mod, monkeypatch, lines):
+    p, clock = rig(plugin_mod, monkeypatch)
+    real_reset(p)
+    clock.set("2026-12-09")
+    p._calc_energy(1, 1004.0)
+    assert "reset_undo" not in p.energy_data["1"]
+
+
+# ── a second real reset the same day ─────────────────────────────────────────
+
+def test_a_second_real_reset_the_same_day_does_not_add_the_carry_twice(
+        plugin_mod, monkeypatch, lines):
+    """After the first reset today reads 3 kWh carried plus 1 kWh new. The
+    second reset carries the 4 kWh then shown: it SETS the carry to the
+    figure, which already holds the first carry. Added instead, it would
+    read 7 kWh."""
+    p, _clock = rig(plugin_mod, monkeypatch)
+    real_reset(p, second=200.0)
+    p._calc_energy(1, 1200.0)                               # 4.0 and 44.0
+    today, month = p._calc_energy(1, 0.0)                   # strike one
+    assert today == pytest.approx(4.0) and month == pytest.approx(44.0)
+    today, month = p._calc_energy(1, 5.0)                   # strike two
+    assert today == pytest.approx(4.0) and month == pytest.approx(44.0)
+    entry = p.energy_data["1"]
+    assert entry["day_carry_wh"] == pytest.approx(4000.0)
+    assert entry["month_carry_wh"] == pytest.approx(44000.0)
+    today, month = p._calc_energy(1, 55.0)
+    assert today == pytest.approx(4.05) and month == pytest.approx(44.05)
+
+
+# ── old files, and damaged ones ──────────────────────────────────────────────
+
+def test_a_file_from_before_carries_reads_exactly_as_it_did(plugin_mod, monkeypatch, lines):
+    """An entry as 4.6.3 wrote it has no carry keys: the figures are the old
+    sums, and nothing is added to the entry until a reset happens."""
+    Clock(monkeypatch, plugin_mod, DAY)
+    p = make_plugin(plugin_mod, monkeypatch)
+    p.energy_data["1"] = {
+        "day_baseline_wh": 500_000.0, "day_date": DAY,
+        "month_baseline_wh": 460_000.0, "month_date": MONTH,
+        "last_today_kwh": 2.9, "last_month_kwh": 42.9, "last_kwh_date": DAY,
+        "last_total_wh": 502_900.0, "history": [{"date": "2026-12-07", "kwh": 2.0}]}
+    assert p._calc_energy(1, 503_000.0) == (3.0, 43.0)
+    assert not set(plugin_mod.ENERGY_CARRY_KEYS) & set(p.energy_data["1"])
+    assert plugin_mod.energy_carry_wh(p.energy_data["1"], "day_carry_wh") == 0.0
+
+
+@pytest.mark.parametrize("bad", ["3000", "abc", float("nan"), float("inf"), -5.0, True,
+                                 None, [3000.0], {"wh": 3000.0}])
+def test_a_carry_that_is_not_a_finite_number_counts_as_nothing(
+        plugin_mod, monkeypatch, lines, bad):
+    """A damaged or hand-edited file: text, NaN, infinity, a negative, a bool
+    or a list where a carry should be adds nothing to either figure, to the
+    banked row, or to what an undo puts back."""
+    assert plugin_mod.energy_carry_wh({"day_carry_wh": bad}, "day_carry_wh") == 0.0
+    p, clock = rig(plugin_mod, monkeypatch)
+    p.energy_data["1"]["day_carry_wh"] = bad
+    p.energy_data["1"]["month_carry_wh"] = bad
+    assert p._calc_energy(1, 503_500.0) == (3.5, 43.5)
+    clock.set("2026-12-09")
+    p._calc_energy(1, 504_000.0)
+    assert p.energy_data["1"]["history"] == [{"date": DAY, "kwh": 4.0}]
+
+
+@pytest.mark.parametrize("bad", ["3000", float("nan"), float("inf"), -5.0, True])
+def test_a_bad_carry_in_the_undo_record_is_put_back_as_nothing(
+        plugin_mod, monkeypatch, lines, bad):
+    p, _clock = rig(plugin_mod, monkeypatch)
+    p._calc_energy(1, 0.0)
+    p._calc_energy(1, 0.0)
+    p.energy_data["1"]["reset_undo"]["day_carry_wh"] = bad
+    p.energy_data["1"]["reset_undo"]["month_carry_wh"] = bad
+    today, month = p._calc_energy(1, 503_100.0)
+    assert today == pytest.approx(3.1) and month == pytest.approx(43.1)
+    assert not set(plugin_mod.ENERGY_CARRY_KEYS) & set(p.energy_data["1"])
+
+
+@pytest.mark.parametrize("bad", ["3.0", float("nan"), float("inf"), -1.0, None])
+def test_a_last_figure_that_is_not_a_number_is_not_carried(
+        plugin_mod, monkeypatch, lines, bad):
+    p, _clock = rig(plugin_mod, monkeypatch)
+    p._calc_energy(1, 0.0)
+    p.energy_data["1"]["last_today_kwh"] = bad
+    today, month = p._calc_energy(1, 4.0)
+    assert today == 0.0 and month == 43.0
+    assert "day_carry_wh" not in p.energy_data["1"]
+
+
+def test_a_carry_of_nothing_is_not_stored(plugin_mod, monkeypatch, lines):
+    """A reset before anything was used today leaves the entry as 4.6.3
+    would: no key holding 0."""
+    Clock(monkeypatch, plugin_mod, DAY)
+    p = make_plugin(plugin_mod, monkeypatch)
+    p._calc_energy(1, 500_000.0)
+    p._calc_energy(1, 0.0)
+    assert p._calc_energy(1, 4.0) == (0.0, 0.0)
+    assert not set(plugin_mod.ENERGY_CARRY_KEYS) & set(p.energy_data["1"])
+
+
+# ── a replaced Shelly ────────────────────────────────────────────────────────
+
+def test_a_replaced_shelly_drops_the_carries_with_the_baselines(plugin_mod, monkeypatch, lines):
+    p, _clock = rig(plugin_mod, monkeypatch)
+    real_reset(p)
+    p.energy_data["1"]["history"] = [{"date": "2026-12-07", "kwh": 2.0}]
+    dev = _Dev(dev_id=1)
+    assert p._restart_energy_count(dev) is True
+    entry = p.energy_data["1"]
+    for gone in ("day_baseline_wh", "month_baseline_wh", "reset_undo",
+                 "day_carry_wh", "month_carry_wh"):
+        assert gone not in entry
+    assert entry["history"] == [{"date": "2026-12-07", "kwh": 2.0}]
+    assert p._calc_energy(1, 20.0) == (0.0, 0.0), "counted afresh from the new Shelly"
+    assert p._calc_energy(1, 520.0) == (0.5, 0.5)
+
+
+# ── the source: every reader of a baseline goes through the one sum ──────────
+
+def test_no_figure_is_worked_out_from_a_baseline_without_its_carry():
+    """Every subtraction from a baseline lives in energy_figure_kwh. A new
+    line that takes `total - ...baseline_wh...` anywhere else would show a
+    figure without the carry."""
+    src = (Path(__file__).resolve().parent.parent / "ShellyDirect.indigoPlugin"
+           / "Contents" / "Server Plugin" / "plugin.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    offenders = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef) or fn.name == "energy_figure_kwh":
+            continue
+        for node in ast.walk(fn):
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
+                right = ast.get_source_segment(src, node.right) or ""
+                if "baseline" in right or right == "base":
+                    offenders.append((fn.name, node.lineno))
+    assert offenders == []

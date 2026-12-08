@@ -7,23 +7,25 @@ nav_order: 14
 
 Each section starts with what you see, then what it means and what to do.
 
-## A device shows Device Online false
+## A device is red and says unreachable, or shows Device Online false
 
-The Shelly has missed three checks in a row, or nothing has been heard from it for the **Offline Detection Threshold**. A Shelly that has not answered once since the plugin started goes offline on its first missed check, so a plug switched off at the wall shows False at once after a restart.
+The Shelly has missed three checks in a row, or nothing has been heard from it for the **Offline Detection Threshold**. Indigo's device list shows it in red with the word `unreachable`, and its **Device Online** state is false. A Shelly that has not answered once since the plugin started goes offline on its first missed check, so a plug switched off at the wall shows False at once after a restart.
 
 - Check it has power, and that the Shelly app can see it.
 - Choose **Plugins → Shelly Direct → Show mDNS Discovered Shellys**. If the list says the device's stored address is out of date, the plugin moves the device to the new address by itself. **Discover Shelly Devices** does it at once.
-- If the plug is switched off at the wall on purpose between uses, tick **Suppress Offline Alerts** in its settings, so it goes offline quietly.
+- If the plug is switched off at the wall on purpose between uses, tick **Suppress Offline Alerts** in its settings, so it goes offline quietly and is not shown in red.
 
-When it answers again, **Device Online** goes back to true by itself.
+When it answers again, the red goes and **Device Online** goes back to true by itself.
+
+A battery sensor you have just added shows `unreachable` until its first message arrives. Press its button to wake it.
 
 ## The log says several Shelly devices stopped answering together
 
 Three or more Shellys dropped off within three minutes of each other. That is almost always the Wi-Fi or the router rather than the Shellys. Check your access points and router, and the Shellys come back by themselves when the network does.
 
-## The log says "wrong device at" an address
+## A device is red and says wrong device, or the log says "wrong device at" an address
 
-A different Shelly is answering at this device's address. Nothing from it is recorded, so its readings cannot end up on the wrong device, and no command is sent to it, so switching the device in Indigo cannot switch the other Shelly. The log says "not sent: a different Shelly ... answers at" each time a command is held back. Its webhooks are ignored too, and none are set up on the other Shelly.
+A different Shelly is answering at this device's address. The device is shown in red with the words `wrong device` until the right Shelly is found again or you accept the new one. Nothing from it is recorded, so its readings cannot end up on the wrong device, and no command is sent to it, so switching the device in Indigo cannot switch the other Shelly. The log says "not sent: a different Shelly ... answers at" each time a command is held back. Its webhooks are ignored too, and none are set up on the other Shelly.
 
 - If your router has moved the Shelly to a new address, the plugin looks for it and updates the device itself — give it a few minutes, or run **Discover Shelly Devices**.
 - If you have replaced the Shelly with a new one at the same address, the new one has a different MAC address, so the plugin will not take it as the old one until you tell it to. Choose **Plugins → Shelly Direct → Accept Replaced Shellys**. The device keeps its name, triggers, schedules and control pages, and takes on the new Shelly. The plugin checks first that the new Shelly is answering and that the old one has not simply moved to another address, and says in the Event Log what it did. It counts the old Shelly as moved only when it has heard from it at another address in the last half hour, or when the old Shelly answers there when asked. The device's energy figures for today and this month start again from the new Shelly. Earlier days are kept.
@@ -96,6 +98,7 @@ The sensor was asleep when the plugin tried to set it up. Press the sensor's but
 
 - After a power cut, the plugin waits for a second reading before it believes a Shelly's total has gone back to zero, so the figure holds still for one check.
 - If the log says an earlier counter reset was a glitch and the baselines are restored, the plugin has already put it right.
+- If the log says the Shelly's energy counter has started again, the Shelly's own total went back to zero and stayed there. Energy Today and Energy This Month carry on from the figures the line gives. Built, not yet proven on a real counter reset.
 - A plug that was away over midnight starts its new day when it next answers.
 - If the Event Log says the energy file could not be read, the figures count afresh from that start, and the old file is kept beside the new one, so nothing is thrown away.
 - If the Event Log says the energy file could not be opened, it is left exactly where it was and nothing is saved over it. Put its permissions right and restart the plugin, and the figures carry on from where they were.

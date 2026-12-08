@@ -49,7 +49,9 @@ class FwDev(Dev):
         self.batches = []
         self.singles = []
 
-    def updateStatesOnServer(self, kv):
+    def updateStatesOnServer(self, kv, **_k):
+        # **_k: the plugin passes clearErrorState=False on the firmware
+        # states, as Indigo's own call accepts.
         self.batches.append([dict(item) for item in kv])
         for item in kv:
             self.states[item["key"]] = item["value"]
@@ -1061,7 +1063,7 @@ def test_a_refused_state_write_does_not_make_the_sweep_run_every_tick(rig):
                                   "sysUptime": 86400}))
     rig.wire({"Shelly.GetStatus": [status(sys={"available_updates": BETA_ONLY})]})
 
-    def refuse(kv):
+    def refuse(kv, **_k):
         raise RuntimeError("state write refused")
     dev.updateStatesOnServer = refuse
     rig.p._poll_detail(dev)

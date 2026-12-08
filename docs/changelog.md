@@ -7,6 +7,16 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.7.0 — 8 December 2026
+
+A feature release with two changes to what you see. Nothing new is sent to a Shelly.
+
+**A Shelly that has stopped answering is shown in red.** Indigo's device list now shows it with the word `unreachable`, the way Indigo marks any device in trouble, and the red goes by itself when the Shelly answers again. A device whose address is being answered by a different Shelly shows `wrong device` until the right one is found or you accept the new one. **Device Online**, the Device Went Offline trigger and the Event Log lines all work as before. A plug with **Suppress Offline Alerts** ticked is not shown in red, so tick that box for a plug you switch off at the wall between uses. BLU buttons and remotes are never shown as unreachable, because they sleep between presses.
+
+Anything else that reads Indigo's error state will now see a Shelly that has dropped off. A health monitor may list it, and a HomeKit bridge may show it as not responding until it comes back. That is the point of the change, but it is worth knowing before you update.
+
+**Energy carries on after a Shelly's counter restarts.** When a Shelly's own energy total goes back to zero and a second reading confirms it, Energy Today and Energy This Month used to start again from 0. They now carry on from where they were, and the Event Log says once that the counter has started again and gives the two figures. The day's history row includes what was carried. If the low readings turn out to be a glitch, the old figures come back as before and nothing is counted twice. Built, not yet proven on a real counter reset, because nobody has cleared a real Shelly's counter to try it.
+
 ## 4.6.3 — 8 December 2026
 
 A small tidy of **Check Firmware Versions**. It now reads the version each Shelly runs afresh, so an update made from the Shelly app a few hours ago is not missed, and it reads it only from the device's own Shelly. When that version cannot be read, the Event Log says so, where it used to say the two versions could not be compared.

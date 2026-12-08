@@ -50,7 +50,9 @@ class _Dev:
         self.enabled     = True
         self.written     = []
 
-    def updateStatesOnServer(self, kv):
+    def updateStatesOnServer(self, kv, **_k):
+        # **_k: the midnight write passes clearErrorState=False, as Indigo's
+        # own call accepts.
         self.written.append([dict(x) for x in kv])
 
 

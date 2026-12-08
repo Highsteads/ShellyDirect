@@ -63,7 +63,7 @@ Open these by double-clicking a Shelly device in Indigo. Which of them you see d
 | **Mirror States to Variables** | Most devices | Copies the device's main readings into Indigo variables in the **ShellyDirect** folder. |
 | **Poll Interval** | Every mains Shelly | How often the plugin checks the Shelly when the live connection is not up: every 30 seconds for most, every 10 seconds for a cover or an i4, to start with. |
 | **Detail Sweep** | Every mains Shelly | How often to read the slower extra readings — the Shelly's own Wi-Fi signal, which access point it is on, how long since it restarted, and whether it is connected to Shelly's cloud. Every 5 minutes to start with, or **Off**. |
-| **Suppress Offline Alerts** | Relay | For a plug that is switched off at the wall between uses. It still shows as offline, but without a warning in the log or the Device Went Offline trigger. |
+| **Suppress Offline Alerts** | Relay | For a plug that is switched off at the wall between uses. **Device Online** still turns false, but there is no warning in the log, the Device Went Offline trigger does not run, and the device is not shown in red as `unreachable`. |
 | **Show Electricity Price on LED Ring** | Relay | For a plug with an LED ring. See [The price light](price-light.md). |
 | **Manage Switch Settings from Indigo** | Relay | Keeps a turn-off timer, power limits and what to do after a power cut on the Shelly itself. See [Switch settings on the Shelly](switch-settings.md). |
 | **Hold Firmware** | Every mains Shelly | Firmware updates from Indigo leave this Shelly alone, and so does the daily firmware message. On a Shelly with several outputs, ticking it on any one of its devices holds the whole Shelly. See [Firmware updates](firmware.md). |

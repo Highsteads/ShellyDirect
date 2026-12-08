@@ -111,7 +111,7 @@
 				<Label>Suppress Offline Alerts:</Label>
 			</Field>
 			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
-				<Label>Do not log warnings or fire offline triggers when this device goes offline. Useful for appliance monitors that are intentionally unpowered when not in use.</Label>
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for appliance monitors that are intentionally unpowered when not in use.</Label>
 			</Field>
 			<Field id="sepWho" type="separator"/>
 			<Field id="price_light" type="checkbox" defaultValue="false">

@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.6.3 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.7.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -16,6 +16,7 @@ This plugin lets [Indigo](https://www.indigodomo.com) control the newer Shelly d
 - **Finds your Shellys for you.** One menu item scans your network and creates a device of the right kind for each Shelly, one per output on a Shelly with several.
 - **Shows each change the moment it happens,** because the plugin keeps a live connection open to every Shelly — a switch at the wall, a button press or a change in power.
 - **Says whether Indigo is connected to each Shelly,** in a state you can put on a control page or use in a trigger.
+- **Shows a Shelly that has stopped answering in red,** with the word `unreachable`, the way Indigo marks any device in trouble.
 - **Tells you who switched it** — Indigo, the button on the plug, the Shelly app, its own timer, or starting up after a power cut — and can run a trigger when anything other than Indigo switches it.
 - **Counts the energy each plug uses,** today and this month, keeps 30 days of history, and can warn you when a plug draws more than you expect.
 - **Shows the electricity price on your plugs' LED rings** — green at the cheap rate, amber at the standard rate, red at the peak rate.
@@ -55,6 +56,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.7.0** — A Shelly that has stopped answering is now shown in red in Indigo's device list with the word `unreachable`, and one whose address is answered by a different Shelly shows `wrong device`. Tick **Suppress Offline Alerts** for a plug you switch off at the wall. Energy Today and Energy This Month now carry on when a Shelly's own counter restarts, where they used to go back to 0.
 
 **v4.6.3** — **Check Firmware Versions** reads the version each Shelly runs afresh, and says so plainly when it cannot be read.
 

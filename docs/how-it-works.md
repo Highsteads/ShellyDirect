@@ -47,7 +47,7 @@ So the plugin knows each Shelly by its **MAC address** — a number every networ
 
 - **Once an hour** (the **Identity Re-check Interval** setting), the plugin asks the Shelly at each address for its MAC address before it accepts its readings.
 - **A Shelly that has missed three checks in a row** is asked for its MAC address first when it answers again, before anything it reports is recorded, in case a different Shelly has taken its address meanwhile. While it is still not answering, that question is the one request the plugin makes of it each time, so a plug switched off at the wall costs no more than before.
-- **If a different Shelly answers**, nothing from it is recorded, the Event Log says once which Shelly it found and where, and the plugin looks for the right one. Only a MAC address the plugin has actually read counts: a Shelly that does not answer, or answers without a readable MAC address, is never taken for the wrong one.
+- **If a different Shelly answers**, nothing from it is recorded, the Event Log says once which Shelly it found and where, the device is shown in red with the words `wrong device`, and the plugin looks for the right one. The red goes when the right Shelly is found again or you accept the new one. Only a MAC address the plugin has actually read counts: a Shelly that does not answer, or answers without a readable MAC address, is never taken for the wrong one.
 - **If you correct a device's address yourself**, the plugin checks the Shelly at the new address straight away and carries on there. A different Shelly found at the old address does not hold it back.
 - **If the live connection hears a different Shelly**, it stops counting as connected for that device, and the device's next check asks the Shelly for its MAC address there and then.
 - **A device with no MAC address stored yet** learns it from the Shelly at its address, unless another of your devices already has that MAC address. Then the Event Log says so once, and the device carries on at its stored address.
@@ -83,6 +83,8 @@ For a dimmer, a cover or a colour command there is no read-back. The Event Log s
 
 A mains Shelly is marked offline, with **Device Online** false, when it misses three checks in a row, or when nothing at all has been heard from it for the **Offline Detection Threshold**, ten minutes to start with. The exception is a Shelly that has not answered once since the plugin started. It is marked offline on its first missed check, so that readings from before the restart do not look current. It then runs the **Device Went Offline** trigger.
 
+While it is offline the device is shown in red in Indigo's device list, with the word `unreachable` where its state usually is. That is Indigo's own error state, the same mark it puts on any device in trouble, so anything that watches for devices in error sees it too. The plugin sets it once when the Shelly goes offline and takes it away once when the Shelly answers again. If something else has put a different error on the device, the plugin leaves that one alone.
+
 A Shelly that is offline is checked every five minutes rather than at its usual pace, so a plug that is switched off at the wall does not hold up the others. As soon as it answers, it is back to normal.
 
 The Event Log line waits three minutes before it is written:
@@ -99,7 +101,7 @@ A check that fails for a reason other than the network, such as an error answer 
 
 If a Shelly with a live connection disappears, a plug pulled out of the wall say, the connection notices within 40 seconds and the plugin checks the Shelly on its next round, at most ten seconds later. After three missed checks, about 30 seconds apart, **Device Online** turns false. So in the worst case a reading can be about two and a half minutes old before the device shows as offline. The readings themselves are kept, not cleared, so anything that acts on them should check **Device Online** (`deviceOnline`) as well.
 
-Tick **Suppress Offline Alerts** on a plug that is switched off at the wall between uses, such as one on a washing machine, and it goes offline without a log line or a trigger.
+Tick **Suppress Offline Alerts** on a plug that is switched off at the wall between uses, such as one on a washing machine, and it goes offline without a log line or a trigger, and is not shown in red. **Device Online** still turns false. If the plug is already red when you tick the box, the red goes within about ten seconds.
 
 ## A reading that is not in the reply
 
