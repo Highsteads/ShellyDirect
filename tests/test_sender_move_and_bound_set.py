@@ -5,7 +5,11 @@
 #              the sender answers with its MAC on a read made for that move
 #              and the device's stored address no longer answers as it: a
 #              second host giving a healthy plug's MAC takes nothing over and
-#              is never sent the sign-in. A Shelly whose channels are moved
+#              is never sent the sign-in. Its webhooks are still taken, on
+#              purpose (a Shelly on two interfaces looks the same), at the
+#              cost of one read at each address in five minutes. An answer
+#              with no MAC at the stored address is not the device, so the
+#              device is moved. A Shelly whose channels are moved
 #              together loses no webhooks to its own restarts. A moved device
 #              is marked verified. A Bluetooth child at the sender's address
 #              does not hold a move back. The sign-in's bound set is never
@@ -105,12 +109,20 @@ def test_a_device_gone_from_its_stored_address_is_still_moved(plugin_mod, monkey
     assert len([m for lvl, m in lines if lvl == "INFO"]) == 1
 
 
-def test_an_answer_with_no_mac_at_the_stored_address_moves_nothing(plugin_mod, monkeypatch):
-    dev = plug()
-    p, lines = rig(plugin_mod, monkeypatch, [dev, _healthy()],
-                   macs_at={NEW_IP: MINE, IP: "", HEALTHY_IP: HEALTHY_MAC})
+def test_an_answer_with_no_mac_at_the_stored_address_is_not_the_device(plugin_mod, monkeypatch):
+    """Something that is not a Shelly holds the old address now (a Shelly
+    always gives its MAC): the device is not there, so it is moved."""
+    dev, healthy = plug(), _healthy()
+    p, lines = rig(plugin_mod, monkeypatch, [dev, healthy],
+                   macs_at={NEW_IP: MINE, IP: "", HEALTHY_IP: HEALTHY_MAC},
+                   hooks_at={HEALTHY_IP: own_hooks(healthy.id)})
     p._check_foreign_sender(dev, NEW_IP)
-    assert dev.pluginProps["ip_address"] == IP and lines == [] and writes(p) == []
+    assert dev.pluginProps["ip_address"] == NEW_IP
+    assert [(r[0], r[3]) for r in p.requests if r[0] == IP] == \
+        [(IP, False), (IP, False)], "asked once, both ways a Shelly answers, with no sign-in"
+    assert len([m for lvl, m in lines if lvl == "INFO" and "updated from" in m]) == 1
+    assert writes(p) == [] and healthy.prop_writes == []
+    assert p._webhook_source_ok(dev, NEW_IP), "and its webhooks are taken from there"
 
 
 def test_a_kept_sender_read_is_not_enough_for_a_move(plugin_mod, monkeypatch):
@@ -126,9 +138,7 @@ def test_a_kept_sender_read_is_not_enough_for_a_move(plugin_mod, monkeypatch):
     assert lines == [] and writes(p) == []
 
 
-def test_nothing_moves_when_the_plugin_stops_during_the_stored_read(plugin_mod, monkeypatch):
-    dev = plug()
-    p, _lines = rig(plugin_mod, monkeypatch, [dev], macs_at={NEW_IP: MINE})
+def _stop_during_the_stored_read(p):
     real = p._read_device_mac
 
     def read(ip, creds=None):
@@ -136,8 +146,69 @@ def test_nothing_moves_when_the_plugin_stops_during_the_stored_read(plugin_mod, 
             p._stopping = True
         return real(ip, creds=creds)
     p._read_device_mac = read
+
+
+def test_nothing_moves_when_the_plugin_stops_during_the_stored_read(plugin_mod, monkeypatch):
+    dev = plug()
+    p, _lines = rig(plugin_mod, monkeypatch, [dev], macs_at={NEW_IP: MINE})
+    _stop_during_the_stored_read(p)
     p._check_foreign_sender(dev, NEW_IP)
     assert dev.pluginProps["ip_address"] == IP and dev.prop_writes == []
+
+
+def test_a_stop_during_the_stored_read_ends_the_check_there(plugin_mod, monkeypatch):
+    """The stored address answers as the device, but the plugin began to stop
+    while it was asked: nothing more is done with the answer, not even the
+    note that the address was left alone."""
+    dev = plug()
+    p, lines = rig(plugin_mod, monkeypatch, [dev], macs_at={NEW_IP: MINE, IP: MINE})
+    _stop_during_the_stored_read(p)
+    p._check_foreign_sender(dev, NEW_IP)
+    assert not getattr(p, "_follow_kept", None)
+    assert not [m for m in _debug(p) if "address left alone" in m] and lines == []
+    assert dev.prop_writes == []
+
+
+# ── a sender whose device stays where it is stored is still believed ────────
+
+def _webhook(p, dev, src):
+    """One webhook as the listener treats it: taken, or refused and its
+    sender looked into. True when it was taken."""
+    if p._webhook_source_ok(dev, src):
+        return True
+    p._refuse_foreign_webhook(dev, src)
+    return False
+
+
+def test_a_kept_senders_webhooks_are_still_taken_for_two_reads_in_five_minutes(
+        plugin_mod, monkeypatch):
+    """Left as it is on purpose. A Shelly on Ethernet and Wi-Fi answers with
+    its own MAC at both addresses and may send from the one that is not
+    stored, and the MAC cannot tell that from a second host giving the same
+    MAC. So the address is kept, the sender's webhooks are taken, and each
+    address is asked for its MAC once in five minutes: a webhook a second
+    for half an hour costs twelve requests, and only the one that prompts
+    each fresh read is refused."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(plugin_mod.time, "time", lambda: now[0])
+    dev, healthy = plug(), _healthy()
+    p, lines = rig(plugin_mod, monkeypatch, [dev, healthy],
+                   macs_at={IP: MINE, STRANGER: MINE, HEALTHY_IP: HEALTHY_MAC},
+                   hooks_at={IP: own_hooks(dev.id), HEALTHY_IP: own_hooks(healthy.id)})
+    taken = 0
+    for _second in range(1800):
+        taken += _webhook(p, dev, STRANGER)
+        assert _webhook(p, dev, IP), "webhooks from the stored address are taken throughout"
+        now[0] += 1
+    assert taken == 1794
+    asked = [(r[0], r[1], r[3]) for r in p.requests]
+    assert asked.count((STRANGER, "Shelly.GetDeviceInfo", False)) == 6
+    assert asked.count((IP, "Shelly.GetDeviceInfo", False)) == 6
+    assert len(asked) == 12, "and nothing else is asked of anything"
+    assert dev.pluginProps["ip_address"] == IP, "the address is kept"
+    assert dev.prop_writes == [] and healthy.prop_writes == [] and writes(p) == []
+    assert [m for lvl, m in lines if lvl in ("INFO", "WARNING")] == []
+    assert len([m for m in _debug(p) if "still answers there with its own MAC" in m]) == 1
 
 
 # ── N4: a two-channel move costs no webhook writes ──────────────────────────

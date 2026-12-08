@@ -7,8 +7,9 @@
 #              deviceErrors, the Shelly's own errors list in words (written
 #              only when it changes, from a poll's whole status). The real
 #              poll and status methods are driven; no request is added. The
-#              figures carry the day they were worked out for, and the cover,
-#              colour light and meter polls report errors too.
+#              figures carry the day they were worked out for, on the relay
+#              and the energy meter paths alike, and the cover, colour light
+#              and meter polls report errors too.
 # Author:      CliveS & Claude Opus 5.5
 # Date:        07-12-2026
 # Version:     1.0
@@ -255,6 +256,59 @@ def test_a_roll_over_by_the_link_between_figure_and_date_keeps_the_figures_day(
     monkeypatch.setattr(plugin_mod, "energy_state_list", state_list_then_link)
     p.reply = {"output": True, "aenergy": {"total": 100_400.0}}
     p._poll_relay(dev)
+    assert rolled and dev.written("energyKwhToday") == [pytest.approx(0.4)]
+    assert dev.written("energyDate") == ["2026-12-08"]
+
+
+def _meter_answers(p, total_wh):
+    def rget(url, *a, **k):
+        p.requests.append(url)
+        if "EM1Data" in url:
+            return Resp({"total_act_energy": total_wh})
+        return Resp({"act_power": 100.0, "voltage": 240.0, "current": 0.4})
+    p._rget = rget
+
+
+def test_a_meter_poll_crossing_midnight_dates_the_figure_by_its_own_day(plugin_mod, monkeypatch,
+                                                                        lines):
+    """The energy meter path, as the relay path above: midnight passes
+    between the figure and the write."""
+    clock = Clock(monkeypatch, plugin_mod, "2026-12-08")
+    dev = Dev(type_id="shellyEM")
+    p = make(plugin_mod, monkeypatch, [dev])
+    real = p._calc_energy
+
+    def calc_then_midnight(*a, **k):
+        out = real(*a, **k)
+        clock.set("2026-12-09")
+        return out
+    p._calc_energy = calc_then_midnight
+    _meter_answers(p, 100_000.0)
+    p._poll_em(dev)
+    assert dev.written("energyDate") == ["2026-12-08"]
+
+
+def test_a_roll_over_between_a_meters_figure_and_its_date_keeps_the_figures_day(
+        plugin_mod, monkeypatch, lines):
+    """The energy meter path: the day's figure is worked out just before
+    midnight, and the device is rolled over to the next day (by another
+    reading of it) before the poll writes. The figure is still dated by the
+    day it was worked out for, not by the day now on record."""
+    clock = Clock(monkeypatch, plugin_mod, "2026-12-08")
+    dev = Dev(type_id="shellyEM")
+    p = make(plugin_mod, monkeypatch, [dev])
+    p._calc_energy(7, 100_000.0)                     # the day's baseline
+    real_list, rolled = plugin_mod.energy_state_list, []
+
+    def state_list_then_roll_over(today_kwh, month_kwh):
+        if not rolled:
+            rolled.append(True)
+            clock.set("2026-12-09")
+            p._calc_energy(7, 100_500.0)             # another reading, after midnight
+        return real_list(today_kwh, month_kwh)
+    monkeypatch.setattr(plugin_mod, "energy_state_list", state_list_then_roll_over)
+    _meter_answers(p, 100_400.0)
+    p._poll_em(dev)
     assert rolled and dev.written("energyKwhToday") == [pytest.approx(0.4)]
     assert dev.written("energyDate") == ["2026-12-08"]
 

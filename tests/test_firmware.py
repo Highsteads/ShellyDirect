@@ -9,7 +9,9 @@
 #              Plugin methods are driven, with requests.get replaced by a
 #              recorder, and the tests assert on the requests actually sent.
 #              Update Firmware on All Devices plans only versions newer than
-#              the running one, and the update uses the plan's reads.
+#              the running one. The update uses the plan's offer and reads the
+#              running version again itself, just before it is sent. A version
+#              that cannot be compared is never installed.
 # Author:      CliveS & Claude Fable 5.2
 # Date:        07-12-2026
 # Version:     1.0
@@ -926,6 +928,33 @@ def test_the_menu_check_does_not_call_a_refusal_up_to_date(rig):
         f"[Desk Lamp Plug] ({IP}) firmware check failed: Resource unavailable"]
 
 
+@pytest.mark.parametrize("listed, said", [
+    ("2.3.0", "update available: 2.3.0 (it runs 2.2.0)"),
+    ("2.2.0", "up to date"),
+    ("2.0.3", "up to date"),
+    ("",      "up to date"),
+])
+def test_the_menu_check_compares_the_offer_with_the_running_version(rig, listed, said):
+    """A Shelly on 2.2.0 that still lists 2.2.0 or 2.0.3 has no update."""
+    rig.house(FwDev())
+    stable = {"stable": {"version": listed}} if listed else {}
+    rig.wire({"Shelly.CheckForUpdate": [Resp(stable)],
+              "Shelly.GetDeviceInfo":  [Resp(INFO_220)]})
+    rig.p._menu_check_firmware_body()
+    assert f"[Desk Lamp Plug] ({IP}) firmware {said}" in levels(rig, "INFO")
+
+
+def test_the_menu_check_does_not_call_an_offer_it_cannot_compare_an_update(rig):
+    rig.house(FwDev())
+    rig.wire({"Shelly.CheckForUpdate": [Resp({"stable": {"version": "2.3.0"}})],
+              "Shelly.GetDeviceInfo":  [read_timeout]})
+    rig.p._menu_check_firmware_body()
+    lines = levels(rig, "INFO")
+    assert not any("update available" in m or "up to date" in m for m in lines)
+    assert (f"[Desk Lamp Plug] ({IP}) firmware is offered 2.3.0, which could not be compared "
+            f"with the version it runs, so it may not be newer") in lines
+
+
 # ── carried from the audit of 4.5.5 ─────────────────────────────────────────
 # N1: a notice is recorded as said only once it has been sent (or there is no
 # Pushover to send it through).
@@ -1229,6 +1258,11 @@ def test_a_newer_version_is_logged_again(rig):
 
 OTHER_INFO = {**INFO_220, "mac": "AABBCC0000EE"}
 
+# What one Shelly answers to Shelly.GetDeviceInfo through Update Firmware on
+# All Devices: 2.2.0 for the plan, 2.2.0 again just before the update is
+# sent, and 2.3.0 once it has restarted.
+_PLAN_THEN_UPDATE = [Resp(INFO_220), Resp(INFO_220), Resp({**INFO_220, "ver": "2.3.0"})]
+
 
 def test_the_daily_check_does_not_use_another_shellys_version(rig):
     rig.house(FwDev())
@@ -1261,7 +1295,8 @@ def test_update_all_names_what_it_updates_and_leaves_before_sending(rig):
                                                "hold_firmware": True})
     rig.house(update, current, offline, held)
     offer = Resp({"stable": {"version": "2.3.0"}})
-    wire = rig.wire(_update_script(**{"Shelly.CheckForUpdate": [offer, Resp({}), offer]}))
+    wire = rig.wire(_update_script(**{"Shelly.CheckForUpdate": [offer, Resp({}), offer],
+                                      "Shelly.GetDeviceInfo": _PLAN_THEN_UPDATE}))
     rig.p.menuUpdateFirmwareAll()
     hosts = {c["url"].split("/")[2] for c in wire.calls}
     assert hosts == {IP, "192.168.1.53"}, "nothing at all is sent to a held or offline Shelly"
@@ -1323,12 +1358,40 @@ def test_update_all_does_not_plan_an_update_that_is_not_newer(rig, listed):
 
 
 def test_update_all_does_not_ask_again_what_its_plan_has_read(rig):
+    """The offer is asked for once. The running version is read for the plan
+    and again just before the update is sent, and then read back."""
     rig.house(FwDev())
-    wire = rig.wire(_update_script())
+    wire = rig.wire(_update_script(before=True, after=True,
+                                   **{"Shelly.GetDeviceInfo": _PLAN_THEN_UPDATE}))
     rig.p.menuUpdateFirmwareAll()
-    assert len(wire.sent("Shelly.CheckForUpdate")) == 1
-    assert len(wire.sent("Shelly.GetDeviceInfo")) == 2       # the plan's, and the read-back
+    assert wire.sent() == ["Shelly.CheckForUpdate", "Shelly.GetDeviceInfo",      # the plan
+                           "Shelly.GetDeviceInfo", "Shelly.GetStatus",           # just before
+                           "Shelly.Update", "Shelly.GetDeviceInfo",              # and the read-back
+                           "Shelly.GetStatus"]
     assert any("Desk Lamp Plug is now on 2.3.0" in m for m in levels(rig, "INFO"))
+
+
+@pytest.mark.parametrize("after_plan, said", [
+    (Resp(OTHER_INFO), "Desk Lamp Plug was not updated, because the version it runs could "
+                       "not be read"),
+    (read_timeout,     "Desk Lamp Plug was not updated, because the version it runs could "
+                       "not be read"),
+    (Resp({**INFO_220, "ver": "2.3.0"}), "Desk Lamp Plug is already up to date"),
+], ids=["another Shelly at the address", "no answer", "updated meanwhile"])
+def test_update_all_reads_the_running_version_again_just_before_the_update(rig, after_plan,
+                                                                           said):
+    """The plan may be minutes old when a Shelly's turn comes. If another
+    Shelly answers at the address by then, or none does, or the offer is no
+    longer newer, no update is sent."""
+    rig.house(FwDev())
+    wire = rig.wire(_update_script(**{"Shelly.GetDeviceInfo": [Resp(INFO_220), after_plan]}))
+    rig.p.menuUpdateFirmwareAll()
+    assert wire.sent() == ["Shelly.CheckForUpdate", "Shelly.GetDeviceInfo",
+                           "Shelly.GetDeviceInfo"], "nothing after the read: no Shelly.Update"
+    infos = levels(rig, "INFO")
+    assert any(m.startswith("Updating firmware on one Shelly") for m in infos), "it was planned"
+    finished = [m for m in infos if m.startswith("Firmware update finished")]
+    assert finished == [f"Firmware update finished: no devices updated. {said}."]
 
 
 def test_update_all_leaves_a_shelly_whose_running_version_cannot_be_read(rig):
@@ -1346,9 +1409,121 @@ def test_update_all_leaves_a_shelly_whose_running_version_cannot_be_read(rig):
 
 
 def test_an_update_whose_shelly_moved_since_the_plan_reads_again(rig):
-    """The plan's reads are used only at the address they were made at."""
+    """The plan's offer is used only at the address it was read at."""
     dev  = rig.house(FwDev())
     wire = rig.wire(_update_script())
-    said = rig.p._update_firmware(dev, ("192.168.1.99", "2.3.0", "2.2.0"))
+    said = rig.p._update_firmware(dev, ("192.168.1.99", "2.3.0"))
     assert said == "Desk Lamp Plug is now on 2.3.0"
     assert len(wire.sent("Shelly.CheckForUpdate")) == 1
+
+
+# ── a version that cannot be compared is never installed ────────────────────
+
+@pytest.mark.parametrize("offered, running, newer", [
+    # plain versions, number by number
+    ("2.3.0", "2.2.0", True), ("2.2.0", "2.2.0", False), ("2.0.3", "2.2.0", False),
+    ("2.10.0", "2.9.0", True), ("2.3", "2.3.0", False), (" 2.3.0 ", "2.2.0\n", True),
+    # the leading numbers decide first, whatever the tags
+    ("2.3.0", "2.2.2-beta1", True), ("2.3.0-rc1", "2.2.0", True),
+    ("2.3.0-rc1", "2.2.9-beta4", True), ("2.10.0-beta1", "2.9.0", True),
+    ("2.2.0", "2.3.0-beta1", False), ("2.2.0-rc2", "2.3.0", False),
+    ("2.2.9-rc2", "2.3.0-beta1", False),
+    # the same numbers: a plain version is newer than a pre-release of it
+    ("2.3.0", "2.3.0-beta1", True), ("2.3.0", "2.3.0-rc2", True), ("2.3", "2.3.0-beta1", True),
+    ("2.3.0-beta1", "2.3.0", False), ("2.3.0-rc2", "2.3.0", False),
+    # two pre-releases of the same numbers: the same text, or not known
+    ("2.3.0-beta1", "2.3.0-beta1", False),
+    ("2.3.0-rc2", "2.3.0-beta1", None), ("2.3.0-beta1", "2.3.0-rc2", None),
+    ("2.3.0-beta2", "2.3.0-beta1", None), ("2.3.0-beta1", "2.3.0-Beta1", None),
+    # nothing to compare: no leading numbers, or a tail that is not a tag
+    ("2.3.0", "", None), ("", "2.2.0", None), ("2.3.0", None, None), (None, "2.2.0", None),
+    ("latest", "2.2.0", None), ("2.3.0", "latest", None), ("v2.3.0", "2.2.0", None),
+    ("beta-2.3.0", "2.2.0", None), ("2.3.0", "-beta1", None),
+    ("20260101-101010/2.3.0-g1a2b3c4", "2.2.0", None), ("2.3.0-", "2.2.0", None),
+    ("2.3.0 beta", "2.2.0", None), ("2.3.0-1", "2.2.0", None),
+    ("2.3.0-beta1/x", "2.2.0", None), ("2.3.0", "2.2.0-" + "b" * 40, None),
+    ("\u0662.\u0663.\u0660", "2.2.0", None), ("2.3.0-b\u00eata", "2.2.0", None),
+])
+def test_an_offer_is_newer_not_newer_or_cannot_be_compared(plugin_mod, offered, running, newer):
+    assert plugin_mod.offer_is_newer(offered, running) is newer
+
+
+_NOT_COMPARED = pytest.mark.parametrize("offered, running", [
+    ("2.3.0-rc2", "2.3.0-beta1"), ("latest", "2.2.0"), ("2.3.0", "dev-build")],
+    ids=["two pre-releases of one version", "the offer has no numbers",
+         "the running version has no numbers"])
+
+
+@_NOT_COMPARED
+def test_the_update_action_installs_nothing_it_cannot_compare(rig, offered, running):
+    """A Shelly lists versions that are not newer than the one it runs, so an
+    offer that cannot be compared with the running version is not believed."""
+    dev  = rig.house(FwDev())
+    wire = rig.wire(_update_script(**{
+        "Shelly.CheckForUpdate": [Resp({"stable": {"version": offered}})],
+        "Shelly.GetDeviceInfo":  [Resp({**INFO_220, "ver": running})]}))
+    rig.p.actionUpdateFirmware(_action(dev))
+    result = _result(rig)
+    assert result == (f"Firmware: Desk Lamp Plug was not updated, because the version on "
+                      f"offer ({offered}) cannot be compared with the version it runs "
+                      f"({running}).")
+    assert wire.sent() == ["Shelly.CheckForUpdate", "Shelly.GetDeviceInfo"]
+    assert "up to date" not in result
+    _plain_english(result)
+
+
+@_NOT_COMPARED
+def test_update_all_installs_nothing_it_cannot_compare(rig, offered, running):
+    rig.house(FwDev())
+    wire = rig.wire(_update_script(**{
+        "Shelly.CheckForUpdate": [Resp({"stable": {"version": offered}})],
+        "Shelly.GetDeviceInfo":  [Resp({**INFO_220, "ver": running})]}))
+    rig.p.menuUpdateFirmwareAll()
+    assert wire.sent() == ["Shelly.CheckForUpdate", "Shelly.GetDeviceInfo"]
+    infos = levels(rig, "INFO")
+    plan = [m for m in infos if m.startswith(("Updating firmware", "No Shelly", "Nothing will"))]
+    assert plan == ["Nothing will be updated. "
+                    "Left alone, could not be checked: Desk Lamp Plug."]
+    finished = [m for m in infos if m.startswith("Firmware update finished")]
+    assert finished == [f"Firmware update finished: no devices updated. Desk Lamp Plug was "
+                        f"not updated, because the version on offer ({offered}) cannot be "
+                        f"compared with the version it runs ({running})."]
+
+
+# ── a pre-release is compared by its numbers first ──────────────────────────
+
+@pytest.mark.parametrize("running", ["2.2.2-beta1", "2.3.0-beta1"],
+                         ids=["a beta of an older version", "a beta of the version on offer"])
+def test_a_plain_version_is_installed_over_a_beta(rig, running):
+    """A Shelly that runs a beta is offered the stable release: it is planned
+    and installed, by the action and by Update Firmware on All Devices."""
+    beta = Resp({**INFO_220, "ver": running})
+    done = Resp({**INFO_220, "ver": "2.3.0"})
+    dev  = rig.house(FwDev())
+    wire = rig.wire(_update_script(**{"Shelly.GetDeviceInfo": [beta, done]}))
+    rig.p.actionUpdateFirmware(_action(dev))
+    assert _result(rig) == "Firmware: Desk Lamp Plug is now on 2.3.0."
+    assert len(wire.sent("Shelly.Update")) == 1
+    wire = rig.wire(_update_script(**{"Shelly.GetDeviceInfo": [beta, beta, done]}))
+    rig.p.menuUpdateFirmwareAll()
+    assert len(wire.sent("Shelly.Update")) == 1
+    assert any(m.startswith("Updating firmware on one Shelly") for m in levels(rig, "INFO"))
+
+
+@pytest.mark.parametrize("offered, running", [("2.3.0-beta1", "2.3.0"), ("2.2.0", "2.3.0-beta1")],
+                         ids=["a beta of the version it runs", "older than the beta it runs"])
+def test_an_offer_that_is_not_newer_than_a_tagged_version_counts_as_up_to_date(
+        rig, offered, running):
+    dev  = rig.house(FwDev())
+    wire = rig.wire(_update_script(**{
+        "Shelly.CheckForUpdate": [Resp({"stable": {"version": offered}})],
+        "Shelly.GetDeviceInfo":  [Resp({**INFO_220, "ver": running})]}))
+    rig.p.actionUpdateFirmware(_action(dev))
+    assert _result(rig) == "Firmware: Desk Lamp Plug is already up to date."
+    assert wire.sent() == ["Shelly.CheckForUpdate", "Shelly.GetDeviceInfo"]
+
+
+def test_a_version_that_is_not_ascii_is_shown_in_ascii(plugin_mod):
+    said = plugin_mod.not_compared_sentence("Desk Lamp Plug", "\u0662.\u0663.\u0660", "2.2.0")
+    assert said.isascii() and "2.2.0" in said
+    assert len(plugin_mod.not_compared_sentence("Desk Lamp Plug", "9" * 400, "2.2.0")) < 160

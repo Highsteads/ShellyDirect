@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1)
-# Date:        08-12-2026 00:23
-# Version:     4.6.1
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2)
+# Date:        08-12-2026 01:29
+# Version:     4.6.2
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -717,14 +717,57 @@ def firmware_is_newer(offered, running):
     return (new + (0,) * (width - len(new))) > (old + (0,) * (width - len(old)))
 
 
+_TAGGED_VERSION = re.compile(r"([0-9]{1,9}(?:\.[0-9]{1,9}){0,7})"
+                             r"([-+._~]?[A-Za-z][A-Za-z0-9.+_~-]{0,31})?")
+
+
+def firmware_version_parts(text):
+    """'2.3.0-beta1' -> ((2, 3, 0), '-beta1') and '2.3.0' -> ((2, 3, 0), '').
+    None for anything that does not start with dotted numbers, or whose tail
+    is not one short tag that starts with a letter (a build id, a path)."""
+    if not isinstance(text, str):
+        return None
+    found = _TAGGED_VERSION.fullmatch(text.strip())
+    if not found:
+        return None
+    return tuple(int(part) for part in found.group(1).split(".")), found.group(2) or ""
+
+
 def offer_is_newer(offered, running):
-    """Whether an update offered by Shelly.CheckForUpdate is worth installing
-    over `running`: False only when both are plain versions and the offered
-    one is not the greater. A version that is not plain numbers cannot be
-    compared, so the Shelly's own offer is believed."""
-    if firmware_version_key(offered) is None or firmware_version_key(running) is None:
-        return True
-    return firmware_is_newer(offered, running)
+    """Whether an update offered by Shelly.CheckForUpdate is newer than
+    `running`: True, False, or None when the two cannot be compared.
+
+    The leading numbers decide first: 2.3.0-rc1 is newer than 2.2.0 and
+    than 2.2.2-beta1, and 2.2.0 is not newer than 2.3.0-beta1. With the same
+    numbers, a plain version is newer than one with a tag (2.3.0 over
+    2.3.0-beta1, a pre-release of it) and a tagged one is not newer than the
+    plain one. The same text is not newer. Two different tags on the same
+    numbers cannot be ranked (rc2 and beta1 are words, not numbers), and nor
+    can a version that does not start with numbers: both are None. None is
+    not a yes: a Shelly lists versions that are not newer than the one it
+    runs, so its offer alone is not believed and nothing is installed."""
+    new, old = firmware_version_parts(offered), firmware_version_parts(running)
+    if new is None or old is None:
+        return None
+    width = max(len(new[0]), len(old[0]))
+    ours   = new[0] + (0,) * (width - len(new[0]))
+    theirs = old[0] + (0,) * (width - len(old[0]))
+    if ours != theirs:
+        return ours > theirs
+    if new[1] == old[1]:
+        return False
+    if new[1] and old[1]:
+        return None
+    return not new[1]
+
+
+def not_compared_sentence(name, offered, running):
+    """Why a hand-started update left a Shelly alone when the version on
+    offer and the one it runs cannot be compared. Shown as text, cut short
+    and in ASCII, because either may be anything at all."""
+    return (f"{name} was not updated, because the version on offer "
+            f"({ascii(str(offered))[1:-1][:24]}) cannot be compared with the version "
+            f"it runs ({ascii(str(running))[1:-1][:24]})")
 
 
 def firmware_offer(available_updates, running):
@@ -1116,7 +1159,7 @@ def relay_change_is_new(plugin, dev, on_state, forced=False):
     now = time.monotonic()
     with lock:
         last = plugin._relay_changes.get(dev.id)
-        plugin._relay_changes[dev.id] = (on_state, now)
+        plugin._relay_changes[dev.id] = (on_state, now, now)
     if forced or last is None or last[0] != on_state:
         return True
     if (now - last[1]) >= RELAY_REPORT_WINDOW:
@@ -1169,10 +1212,16 @@ def note_relay_state(plugin, dev, on_state, since=None):
     a repeat of the one before.
 
     since: for an Indigo command, the monotonic time just before it was sent.
-    A state the memo recorded after that (the live link reporting a relay's
+    A change the memo recorded after that (the live link reporting a relay's
     own auto-off before the command's reply came back) is newer than the
     reply, so it is kept: overwriting it would make the next poll report the
-    same switch-off a second time.
+    same switch-off a second time. Only a change counts, one that moved the
+    device, and the memo keeps when the last one was as its third field. A
+    status that moved nothing carries that time on while it shows the same
+    state, and drops it when it shows another: that one is a reading from
+    before the command (a poll or frame that crossed it), and the reply is
+    recorded over it. Otherwise the memo would keep the old state, and the
+    next change back to it would be taken for a repeat.
 
     Not covered, on purpose: a command the Shelly accepts but whose state it
     does not reach or keep, followed within RELAY_REPORT_WINDOW by an outside
@@ -1185,10 +1234,14 @@ def note_relay_state(plugin, dev, on_state, since=None):
     if lock is None:
         return
     with lock:
-        last = plugin._relay_changes.get(dev.id)
-        if since is not None and last is not None and last[1] > since:
-            return
-        plugin._relay_changes[dev.id] = (on_state, time.monotonic())
+        last  = plugin._relay_changes.get(dev.id)
+        moved = last[2] if last is not None and len(last) > 2 else None
+        if since is not None:
+            if moved is not None and moved > since:
+                return
+        elif last is not None and last[0] != on_state:
+            moved = None
+        plugin._relay_changes[dev.id] = (on_state, time.monotonic(), moved)
 
 
 def reading_gap_note(plugin, dev):
@@ -2800,7 +2853,7 @@ class Plugin(indigo.PluginBase):
         self._switch_changed   = {}   # {dev_id: True} a webhook saw the switch move
         self._presence_lock    = threading.Lock()   # the two batches above, nothing else
         self._relay_change_lock = threading.Lock()  # _relay_changes only, never an Indigo call
-        self._relay_changes    = {}   # {dev_id: (on, monotonic ts)} last switch change applied
+        self._relay_changes    = {}   # {dev_id: (on, monotonic ts, ts of the last change or None)}
         self._poll_problem     = {}   # {dev_id: text} poll error already warned about
         self._tick_last        = 0.0  # time of the last tick (gap detection)
         self._tick_done        = 0.0  # time the last tick's work ended
@@ -3869,7 +3922,18 @@ class Plugin(indigo.PluginBase):
             ip = dev.pluginProps.get("ip_address", "").strip()
             try:
                 target = self._ask_for_update(ip)
-                msg    = f"update available: {target}" if target else "up to date"
+                # A Shelly lists versions that are not newer than the one it
+                # runs, so its offer alone is not called an update.
+                running = (self._running_version(ip, mac=dev.pluginProps.get("mac_address", ""))
+                           if target else None)
+                newer   = offer_is_newer(target, running) if target else False
+                if newer:
+                    msg = f"update available: {target} (it runs {running})"
+                elif newer is None:
+                    msg = (f"is offered {ascii(str(target))[1:-1][:24]}, which could not be "
+                           f"compared with the version it runs, so it may not be newer")
+                else:
+                    msg = "up to date"
                 log(f'[{dev.name}] ({ip}) firmware {msg}')
             except Exception as exc:
                 log(f'[{dev.name}] ({ip}) firmware check failed: {exc}', level="WARNING")
@@ -4473,10 +4537,12 @@ class Plugin(indigo.PluginBase):
         Anything on the network can answer with a Shelly's MAC, so the MAC
         at the sender alone moves nothing (AUDIT-P8 N1). It must be a read
         made for this move, not one kept from earlier (N4), and the device's
-        stored address is read too, without the sign-in: only when nothing
-        answers there, or a different Shelly does, is the device moved. While
-        it still answers there with its own MAC the address is left alone,
-        said once at debug. Nothing here sends the sign-in to the sender.
+        stored address is read too, without the sign-in: only when the
+        device's own MAC is read there is the address left alone, said once
+        at debug. No answer, another Shelly's MAC, or an answer with no MAC
+        (something else holds the old address now: a Shelly always gives its
+        MAC) means the device is not there, and it is moved. Nothing here
+        sends the sign-in to the sender.
         While the channels are moved, a webhook pass on the Shelly counts
         them as at the new address already, so no channel's restart removes
         another's hooks there (N4)."""
@@ -4501,18 +4567,20 @@ class Plugin(indigo.PluginBase):
             at_old = self._read_device_mac(old, creds=False)
             if _is_stopping(self):
                 return
-            found_old = normalise_mac(at_old)
-            if at_old is not None and found_old in (mac, ""):
+            if normalise_mac(at_old) == mac:
+                # Kept on purpose, and the sender's webhooks are still taken.
+                # A Shelly on Ethernet and Wi-Fi answers with its own MAC at
+                # both, and the MAC cannot tell that from an imitator, which
+                # could switch an unprotected Shelly outright anyway.
                 kept = getattr(self, "_follow_kept", None)
                 if kept is None:
                     kept = self._follow_kept = set()
                 key = (target.id, src_ip, old)
                 if key not in kept:
                     kept.add(key)
-                    why = ("still answers there with its own MAC" if found_old
-                           else "answers there with no MAC, so who is there is not known")
                     self.logger.debug(f'[webhook] "{target.name}" sends from {src_ip} but '
-                                      f'{old} {why}; address left alone')
+                                      f'{old} still answers there with its own MAC; '
+                                      f'address left alone')
                 return
         sibs = [s for s in self._devices_with_mac(mac, target)
                 if s.pluginProps.get("ip_address", "").strip() != src_ip]
@@ -6932,9 +7000,12 @@ class Plugin(indigo.PluginBase):
 
         Only ever called from something a person started (the Update Firmware
         action, or Update Firmware on All Devices). `checked` is what Update
-        Firmware on All Devices' plan has just read for this device, as (ip,
-        offered version, running version): it is used, and not read again,
-        while the device is still at that address."""
+        Firmware on All Devices' plan has just been told for this device, as
+        (ip, offered version): the offer is used, and not asked for again,
+        while the device is still at that address. The version the Shelly
+        runs is always read here, just before the update is sent, and only
+        from the device's own Shelly: the plan may be minutes old by then,
+        and another Shelly may have taken the address since."""
         try:
             if (as_bool(dev.pluginProps.get("hold_firmware"), False)
                     or self._firmware_held(dev)):
@@ -6945,20 +7016,23 @@ class Plugin(indigo.PluginBase):
             if not ip:
                 return f"{dev.name} could not be reached"
             if checked and checked[0] == ip:
-                target, running = checked[1], checked[2]
+                target = checked[1]
             else:
                 try:
                     target = self._ask_for_update(ip)
                 except Exception as exc:
                     return (f"{dev.name} could not be checked for an update ({exc}), "
                             f"so nothing was installed")
-                if not target:
-                    return f"{dev.name} is already up to date"
-                running = self._read_running_for_update(ip, dev)
-                if running is None:
-                    return (f"{dev.name} was not updated, because the version it runs "
-                            f"could not be read")
-            if not offer_is_newer(target, running):
+            if not target:
+                return f"{dev.name} is already up to date"
+            running = self._read_running_for_update(ip, dev)
+            if running is None:
+                return (f"{dev.name} was not updated, because the version it runs "
+                        f"could not be read")
+            newer = offer_is_newer(target, running)
+            if newer is None:
+                return not_compared_sentence(dev.name, target, running)
+            if not newer:
                 return f"{dev.name} is already up to date"
             snap_at = time.monotonic()
             before  = self._switch_snapshot(ip)
@@ -7100,12 +7174,13 @@ class Plugin(indigo.PluginBase):
         marked offline are left without a request. The rest are asked which
         stable version they are offered: none, or one that is not newer than
         the version the Shelly runs, means up to date, so the plan names only
-        the Shellys the update will really install on. These are the reads
-        the update makes first anyway, and it uses them ("checked") rather
-        than asking again. Returns {"update": [devices], "held", "offline",
-        "current", "unchecked": [names], "notes": [sentences for the finished
-        line], "checked": {device id: (ip, offered, running)}}, or None once
-        the plugin is stopping."""
+        the Shellys the update will really install on. A version that cannot
+        be compared is left alone, as not checked. The update uses the offer
+        read here ("checked") rather than asking for it again, and reads the
+        running version again itself. Returns {"update": [devices], "held",
+        "offline", "current", "unchecked": [names], "notes": [sentences for
+        the finished line], "checked": {device id: (ip, offered)}}, or None
+        once the plugin is stopping."""
         plan = {"update": [], "held": [], "offline": [], "current": [],
                 "unchecked": [], "notes": [], "checked": {}}
         for dev in devs:
@@ -7142,12 +7217,17 @@ class Plugin(indigo.PluginBase):
                 plan["notes"].append(f"{name} was not updated, because the version it "
                                      f"runs could not be read")
                 continue
-            if not target or not offer_is_newer(target, running):
+            newer = offer_is_newer(target, running) if target else False
+            if newer is None:
+                plan["unchecked"].append(name)
+                plan["notes"].append(not_compared_sentence(name, target, running))
+                continue
+            if not newer:
                 plan["current"].append(name)
                 plan["notes"].append(f"{name} is already up to date")
                 continue
             plan["update"].append(dev)
-            plan["checked"][dev.id] = (ip, target, running)
+            plan["checked"][dev.id] = (ip, target)
         return plan
 
     @staticmethod

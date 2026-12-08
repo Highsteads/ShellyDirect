@@ -7,6 +7,20 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.6.2 — 8 December 2026
+
+Follow-ups from the audit of 4.6.1, mostly about firmware updates.
+
+**Update Firmware on All Devices** reads each Shelly's running version again just before it installs, as it did before 4.6.1. Nothing is installed if that read fails, if another Shelly now answers at the address, or if the version on offer is no longer newer.
+
+Versions are now compared by their numbers first, so a Shelly running a beta is updated to the release of that version or to any higher one. When the two versions cannot be compared, nothing is installed, and the Event Log says so. **Check Firmware Versions** makes the same comparison, so a version a Shelly lists that is not newer than the one it runs is no longer called an update.
+
+A Shelly that has moved is followed again when something without a MAC address answers at its old address. It stays put only when the old address answers as that Shelly.
+
+A reading taken just before a command, and arriving just after it, no longer hides the next real switch change from the Switched Outside Indigo trigger.
+
+Nothing here adds a request to a Shelly on a timer.
+
 ## 4.6.1 — 8 December 2026
 
 The last fixes from the review, all small.

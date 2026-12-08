@@ -10,8 +10,11 @@
 #              device's poll error and memo, and its first change says "since
 #              the device started". A non-bool output gets one debug line, and
 #              an empty status writes nothing and does not mark the device
-#              online. A command's reply that comes back after a newer state
-#              was recorded does not overwrite it.
+#              online. A command's reply that comes back after a newer change
+#              was recorded does not overwrite it, for Turn On, Turn Off, Toggle
+#              and On For Seconds alike. A status that moved nothing and crossed
+#              the command (a poll or frame read before it) does not stop the
+#              reply being recorded, so the next outside change is still news.
 # Author:      CliveS & Claude Opus 5.5
 # Date:        07-12-2026
 # Version:     1.0
@@ -287,4 +290,180 @@ def test_a_command_reply_still_records_when_nothing_newer_came_in(rig):
     dev = Dev(on=False)
     rig.p._relay_changes[dev.id] = (False, time.monotonic() - 5)
     _command_with_frames(rig, dev, "TurnOn", [])
+    assert rig.p._relay_changes[dev.id][0] is True
+
+
+# ── the same for Turn Off, Toggle and On For Seconds ─────────────────────────
+
+OWN_ON    = {"id": 0, "output": True,  "source": "WS_in", "tag": "indigo"}
+OWN_OFF   = {"id": 0, "output": False, "source": "WS_in", "tag": "indigo"}
+TIMER_ON  = {"id": 0, "output": True,  "source": "timer", "tag": "indigo"}
+TIMER_OFF = {"id": 0, "output": False, "source": "timer", "tag": "indigo"}
+BY_TIMER  = ("switchedOutsideIndigo", {"who": "the device's own timer"})
+BY_BUTTON = ("switchedOutsideIndigo", {"who": "the button on the device"})
+
+
+def _command_during(rig, dev, word, during):
+    """Indigo's on, off or toggle, with `during` run while the request is in
+    flight: after it is stamped as sent and before its reply comes back."""
+    kda = rig.mod.indigo.kDeviceAction
+
+    def _set_output(d, ip, on):
+        rig.p._switch_cmd_at[(IP, 0)] = rig.mod.time.monotonic()
+        during()
+        return True
+
+    rig.p._command_ip   = lambda d, *a, **k: IP
+    rig.p._set_output   = _set_output
+    rig.p._log_activity = lambda msg: None
+    dev.enabled = True
+    dev.onState = dev.states["onOffState"]
+    rig.p.actionControlDevice(types.SimpleNamespace(deviceAction=getattr(kda, word)), dev)
+
+
+def _on_for_seconds_during(rig, dev, during):
+    """Turn On For N Seconds, with `during` run while the request is in flight."""
+    def _switch_set(ip, chan, on, name, **_k):
+        rig.p._switch_cmd_at[(IP, 0)] = rig.mod.time.monotonic()
+        during()
+        return True
+
+    rig.p._command_ip   = lambda d, *a, **k: IP
+    rig.p._switch_set   = _switch_set
+    rig.p._log_activity = lambda msg: None
+    dev.enabled = True
+    rig.monkeypatch.setattr(rig.mod.indigo, "devices", {dev.id: dev})
+    rig.p.actionOnForSeconds(types.SimpleNamespace(deviceId=dev.id, props={"seconds": "2"}))
+
+
+def _frames(rig, dev, *frames):
+    return lambda: [_apply(rig, dev, frame) for frame in frames]
+
+
+def test_a_turn_off_reply_after_the_auto_on_gives_one_trigger_not_two(rig):
+    """A relay set to switch itself back on. Indigo turns it off; the link
+    reports the off and then the timer's on before the reply comes back, and
+    the reply writes off. The next poll reads on: already reported."""
+    dev = Dev(on=True)
+    _command_during(rig, dev, "TurnOff", _frames(rig, dev, OWN_OFF, TIMER_ON))
+    assert dev.states["onOffState"] is False                             # the reply's write
+    _apply(rig, dev, TIMER_ON)
+    assert rig.fired == [BY_TIMER]
+
+
+def test_a_toggle_reply_after_the_auto_off_gives_one_trigger_not_two(rig):
+    dev = Dev(on=False)
+    _command_during(rig, dev, "Toggle", _frames(rig, dev, OWN_ON, TIMER_OFF))
+    assert dev.states["onOffState"] is True
+    _apply(rig, dev, TIMER_OFF)
+    assert rig.fired == [BY_TIMER]
+
+
+def test_an_on_for_seconds_reply_after_its_own_switch_off_gives_one_trigger_not_two(rig):
+    dev = Dev(on=False)
+    _on_for_seconds_during(rig, dev, _frames(rig, dev, OWN_ON, TIMER_OFF))
+    assert dev.states["onOffState"] is True
+    _apply(rig, dev, TIMER_OFF)
+    assert rig.fired == [BY_TIMER]
+
+
+def test_a_poll_between_the_auto_off_and_the_reply_still_gives_one_trigger(rig):
+    """As the Turn On case above, with a poll that reads off and moves
+    nothing applied after the timer's off and before the reply: it confirms
+    the off, so the reply still does not overwrite it."""
+    dev = Dev(on=False)
+
+    def during():
+        _apply(rig, dev, OWN_ON)
+        _apply(rig, dev, TIMER_OFF)
+        _apply(rig, Dev(on=False), TIMER_OFF)        # the poll's own copy already shows off
+    _command_during(rig, dev, "TurnOn", during)
+    assert dev.states["onOffState"] is True
+    _apply(rig, dev, TIMER_OFF)
+    assert rig.fired == [BY_TIMER]
+
+
+# ── a status that moved nothing and crossed the command ─────────────────────
+# A poll (or frame) read before the command took effect is applied while the
+# command is in flight. It moves nothing, and must not stop the reply being
+# recorded: the memo would keep the old state, and the next change back to
+# it would be taken for a repeat.
+
+BEFORE_OFF = {"id": 0, "output": False, "source": "init"}
+BEFORE_ON  = {"id": 0, "output": True,  "source": "init"}
+PRESS_OFF  = {"id": 0, "output": False, "source": "button"}
+PRESS_ON   = {"id": 0, "output": True,  "source": "button"}
+
+
+def test_a_poll_that_crossed_a_turn_on_does_not_hide_the_next_switch_off(rig):
+    dev = Dev(on=False)
+    _command_during(rig, dev, "TurnOn", _frames(rig, Dev(on=False), BEFORE_OFF))
+    assert dev.states["onOffState"] is True and rig.p._relay_changes[dev.id][0] is True
+    _apply(rig, dev, PRESS_OFF)                                          # at the plug, later
+    assert rig.fired == [BY_BUTTON]
+
+
+def test_a_frame_that_crossed_a_turn_off_does_not_hide_the_next_switch_on(rig):
+    dev = Dev(on=True)
+    _command_during(rig, dev, "TurnOff", _frames(rig, Dev(on=True), BEFORE_ON))
+    assert dev.states["onOffState"] is False and rig.p._relay_changes[dev.id][0] is False
+    _apply(rig, dev, PRESS_ON)
+    assert rig.fired == [BY_BUTTON]
+
+
+def test_a_poll_that_crossed_on_for_seconds_does_not_hide_the_timers_switch_off(rig):
+    dev = Dev(on=False)
+    _on_for_seconds_during(rig, dev, _frames(rig, Dev(on=False), BEFORE_OFF))
+    assert dev.states["onOffState"] is True
+    _apply(rig, dev, TIMER_OFF)                                          # two seconds later
+    assert rig.fired == [BY_TIMER]
+
+
+def test_indigos_own_turn_on_seen_late_through_an_old_copy_is_not_another_app(rig):
+    """A poll crossed the Turn On. Then the on itself is applied through a
+    copy read before the reply was written, on firmware that does not echo
+    the tag: it is Indigo's own command, already recorded, not news."""
+    dev = Dev(on=False)
+    _command_during(rig, dev, "TurnOn", _frames(rig, Dev(on=False), BEFORE_OFF))
+    _apply(rig, Dev(on=False), {"id": 0, "output": True, "source": "HTTP_in"})
+    assert rig.fired == []
+
+
+def test_an_old_reading_after_the_commands_own_frame_does_not_hide_the_next_change(rig):
+    """The link reports Indigo's own on, and then a poll read before the
+    command writes off through a copy that shows off. That is not a change
+    after the command, so the reply is recorded over it."""
+    dev = Dev(on=False)
+
+    def during():
+        _apply(rig, dev, OWN_ON)
+        _apply(rig, Dev(on=False), BEFORE_OFF)
+    _command_during(rig, dev, "TurnOn", during)
+    assert rig.p._relay_changes[dev.id][0] is True
+    _apply(rig, dev, PRESS_OFF)
+    assert rig.fired == [BY_BUTTON]
+
+
+def test_a_change_from_before_the_command_does_not_stop_the_reply_being_recorded(rig):
+    """Someone switches it off; Indigo then turns it on, and a poll that read
+    off crosses the command. The switch-off was before the command, however
+    lately the memo was touched, so the reply is recorded."""
+    dev = Dev(on=True)
+    _apply(rig, dev, PRESS_OFF)
+    _command_during(rig, dev, "TurnOn", _frames(rig, Dev(on=False), BEFORE_OFF))
+    assert rig.p._relay_changes[dev.id][0] is True
+    _apply(rig, dev, PRESS_OFF)
+    assert rig.fired == [BY_BUTTON, BY_BUTTON]
+
+
+def test_a_change_recorded_at_the_instant_a_command_is_sent_does_not_stop_its_reply(rig):
+    """The guard is "after", not "at or after": a change recorded on the same
+    clock reading as the send was recorded before it. (No trigger can tell
+    the two apart, because a command stamped at or after the memo's time
+    makes the next change news either way, so the memo itself is read.)"""
+    from command_wire import Clock
+    rig.monkeypatch.setattr(rig.mod, "time", Clock())                    # a clock that stands still
+    dev = Dev(on=True)
+    _apply(rig, dev, PRESS_OFF)                                          # recorded at this reading
+    _command_during(rig, dev, "TurnOn", lambda: None)                    # sent at the same one
     assert rig.p._relay_changes[dev.id][0] is True

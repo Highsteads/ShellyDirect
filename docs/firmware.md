@@ -28,12 +28,12 @@ An update counts as waiting only when the list holds a **stable** version that i
 
 ## Installing updates
 
-- **Plugins → Shelly Direct → Update Firmware on All Devices...** updates every Shelly in turn. It opens a dialog first, and **Cancel** sends nothing. When you click **Update Firmware**, the Event Log names the Shellys it will update and those it leaves alone, held, offline or already up to date, before any update is sent. A Shelly offered a version that is not newer than the one it runs counts as up to date, so every Shelly named for an update really is updated. A Shelly already marked offline is not asked at all.
+- **Plugins → Shelly Direct → Update Firmware on All Devices...** updates every Shelly in turn. It opens a dialog first, and **Cancel** sends nothing. When you click **Update Firmware**, the Event Log names the Shellys it will update and those it leaves alone, held, offline or already up to date, before any update is sent. A Shelly offered a version that is not newer than the one it runs counts as up to date. A Shelly already marked offline is not asked at all.
 - The **Update Firmware** action updates one device, so you can do it from an action group or a schedule — at three in the morning, say.
 
 Nothing the plugin does by itself ever installs an update. For each Shelly, when you start one, the plugin:
 
-1. asks the Shelly to look for an update. If the Shelly cannot be asked, or the version it is running cannot be read, nothing is installed and the Event Log says why. When the Shelly refuses, the Event Log gives the Shelly's own reason, such as "Not committed".
+1. asks the Shelly to look for an update, and reads the version it is running from the device's own Shelly just before anything is installed. If the Shelly cannot be asked, or the version it is running cannot be read, nothing is installed and the Event Log says why. Versions are compared by their numbers first, so a Shelly running a beta such as 2.3.0-beta1 is updated to the release 2.3.0, or to any version with higher numbers. Nothing is installed when the two cannot be compared, which means two different pre-releases of the same version (2.3.0-rc2 and 2.3.0-beta1) or a version that does not start with numbers, and the Event Log says so. When the Shelly refuses, the Event Log gives the Shelly's own reason, such as "Not committed".
 2. notes whether each relay output is on or off. If that cannot be read, nothing is installed, because the plugin could not put anything back afterwards.
 3. installs the latest stable firmware, if a newer one is waiting.
 4. waits for the Shelly to restart and come back on the new version, for up to five minutes. If it does not, the Event Log says so. It names the version the Shelly came back on when that can be read, and says only that it did not come back on the new one when it cannot.
