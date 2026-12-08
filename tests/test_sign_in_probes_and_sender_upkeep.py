@@ -185,11 +185,25 @@ def test_an_address_written_counts_at_once(plugin_mod, monkeypatch):
     assert p._is_bound_address(STRANGER) and not p._is_bound_address(IP)
 
 
-def test_a_device_start_or_stop_drops_the_set(plugin_mod):
-    import inspect
-    for name in ("deviceStartComm", "deviceStopComm"):
-        src = inspect.getsource(getattr(plugin_mod.Plugin, name))
-        assert "self._bound_cache = None" in src, name
+def test_a_device_start_or_stop_drops_the_set(plugin_mod, monkeypatch):
+    dev = plug()
+    p, devices = _bound_rig(plugin_mod, monkeypatch, [dev])
+    dev.stateListOrDisplayStateIdChanged = lambda: None
+    p._sensor_display = lambda d: d
+    p._keep_churn_out_of_sql_logger = lambda d: None
+    p._sync_live_state = lambda d, now=None, stopped=False: None
+    p._started_ip, p._restarted = {}, set()
+    monkeypatch.setattr(plugin_mod.threading, "Thread",
+                        lambda target=None, args=(), daemon=None:
+                        type("T", (), {"start": lambda self: None})())
+    assert p._is_bound_address(IP) and not p._is_bound_address(STRANGER)
+    dev.pluginProps["ip_address"] = STRANGER          # Indigo saved the dialog
+    p.deviceStartComm(dev)
+    assert p._is_bound_address(STRANGER) and not p._is_bound_address(IP), "at once"
+    dev.enabled = False
+    p.deviceStopComm(dev)
+    assert not p._is_bound_address(STRANGER), "at once"
+    assert devices.walks == 3
 
 
 def test_a_disabled_devices_address_is_not_bound(plugin_mod, monkeypatch):

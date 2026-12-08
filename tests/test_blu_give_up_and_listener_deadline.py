@@ -11,7 +11,9 @@
 #              The re-point runs on its own thread, goes round again for a
 #              second change, and stopping is honoured. Beside each webhook
 #              change, a healthy, unchanged plug gets no Webhook.Create,
-#              Webhook.Update or Webhook.Delete.
+#              Webhook.Update or Webhook.Delete. The BLU give-up count starts
+#              again once the set is whole, and a listener that starts late
+#              sets up the hooks through the wrapper that cannot die loudly.
 # Author:      CliveS & Claude Opus 5.5
 # Date:        07-12-2026 23:45 GMT
 # Version:     1.0
@@ -310,6 +312,32 @@ def test_the_recovery_set_up_survives_a_fault(plugin_mod, monkeypatch):
     assert errors(lines) == []
 
 
+
+def test_a_listener_that_starts_at_last_sets_up_hooks_through_the_quiet_wrapper(
+        plugin_mod, monkeypatch):
+    """The set-up after a late start runs on its own thread, and that thread
+    runs the wrapper that turns a fault into a debug line."""
+    p, lines, _good = healthy_rig(plugin_mod, monkeypatch)
+    targets = []
+
+    class _Thread:
+        def __init__(self, target=None, daemon=None, **_k):
+            targets.append(target)
+
+        def start(self):
+            pass
+    monkeypatch.setattr(plugin_mod.threading, "Thread", _Thread)
+    p._listener_down = True
+    p.webhook_port   = 0                       # any free port
+    try:
+        assert p._start_webhook_server(host="127.0.0.1") is True
+    finally:
+        if p.webhook_server is not None:
+            p.webhook_server.server_close()
+    assert p._listener_down is False
+    assert targets[-1] == p._configure_all_webhooks_quietly
+    assert any("at last" in m for _l, m in lines)
+
 # ── N9: the re-point's thread, a second change, and stopping ─────────────────
 
 def test_the_re_point_runs_on_its_own_thread(plugin_mod, monkeypatch):
@@ -372,3 +400,60 @@ def test_configure_all_stops_when_the_plugin_is_stopping(plugin_mod, monkeypatch
     p._stopping = True
     assert p._configure_all_webhooks() == 0
     assert p.requests == []
+
+
+# ── the BLU give-up count starts again once the set is whole ────────────────
+
+def _switching_gateway(plugin_mod, monkeypatch):
+    """A BLU button whose long_push hook is missing. mode["accept"] says
+    whether the gateway takes a Create (and so completes the set)."""
+    hooks  = _blu_hooks(20, 200, ("single_push", "double_push"))
+    button = blu(ip=GW)
+    p, lines, _good = healthy_rig(plugin_mod, monkeypatch, extra=[button],
+                                  macs_at={GW: "AABBCC000060"}, hooks_at={GW: hooks})
+    real, mode = p._rget, {"accept": False}
+
+    def _rget(url, params=None, timeout=None, creds=None):
+        if url.startswith(f"http://{GW}/rpc/Webhook.Create"):
+            if not mode["accept"]:
+                p.requests.append((GW, "Webhook.Create", params, creds))
+                return _wi.Resp(200, dict(REFUSED))
+            reply = real(url, params=params, timeout=timeout, creds=creds)
+            hooks.append(_long_push())
+            return reply
+        return real(url, params=params, timeout=timeout, creds=creds)
+    p._rget = _rget
+    return p, hooks, mode
+
+
+def _long_push():
+    return _blu_hooks(20, 200, ("single_push", "double_push", "long_push"))[2]
+
+
+def _tries(p, checks):
+    """How many Creates `checks` health checks send to the gateway."""
+    before = len(_wi.writes(p, GW))
+    for _ in range(checks):
+        p._check_webhook_health()
+    return len(_wi.writes(p, GW)) - before
+
+
+def test_a_blu_repair_that_held_resets_the_give_up_count(plugin_mod, monkeypatch):
+    p, hooks, mode = _switching_gateway(plugin_mod, monkeypatch)
+    assert _tries(p, 2) == 2                       # refused twice
+    mode["accept"] = True
+    assert _tries(p, 1) == 1                       # taken, and the set is whole
+    hooks.pop()                                    # lost again (a gateway reset)
+    mode["accept"] = False
+    assert _tries(p, 2) == 2                       # both still tried
+    assert _wi.writes(p, IP) == [], "the healthy plug is only read"
+
+
+def test_a_whole_blu_set_found_by_a_check_resets_the_give_up_count(plugin_mod, monkeypatch):
+    p, hooks, _mode = _switching_gateway(plugin_mod, monkeypatch)
+    assert _tries(p, 2) == 2                       # refused twice
+    hooks.append(_long_push())                     # put right from elsewhere
+    assert _tries(p, 1) == 0                       # all good: nothing sent
+    hooks.pop()
+    assert _tries(p, 2) == 2                       # both still tried
+    assert _wi.writes(p, IP) == [], "the healthy plug is only read"

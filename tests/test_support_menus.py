@@ -7,7 +7,8 @@
 #              (packages, where settings came from by name, timing, log
 #              level, held / locked / no-MAC counts), and the Device Health
 #              Summary's Lock and Hold columns with no request to a device
-#              already marked offline.
+#              already marked offline. A hook on another port is not this
+#              Mac's, and an old remembered version is read again.
 # Author:      CliveS & Claude Opus 5.5
 # Date:        07-12-2026
 # Version:     1.0
@@ -65,6 +66,15 @@ def test_no_server_address_to_compare(plugin_mod):
     for text in (line, plugin_mod.webhook_target_summary("A", [hook(here())], SERVER_IP, PORT)):
         assert text.isascii() and ";" not in text and "|" not in text
 
+
+
+def test_a_hook_to_this_mac_on_another_port_is_not_here(plugin_mod):
+    """The port counts as well as the address: a hook to this Mac on an old
+    port reaches no listener."""
+    old_port = f"http://{SERVER_IP}:8080/shellyEvent?devId=1&type=switch_on"
+    line = plugin_mod.webhook_target_summary("A", [hook(old_port)], SERVER_IP, PORT)
+    assert line == (f"A: one webhook points at {SERVER_IP}:8080, not this Mac "
+                    f"({SERVER_IP}:{PORT}).")
 
 # ── 2. Test Shelly Connection (finding 125) ─────────────────────────────────
 
@@ -233,3 +243,22 @@ def test_the_summary_never_asks_an_offline_device_and_shows_lock_and_hold(
     assert rows["Desk"].split()[-4:-1] == ["No", "Yes", "2.2.0"], \
         "Lock No, Hold Yes, firmware from memory"
     assert rows["Lamp"].split()[-4:-1] == ["No", "No", "2.2.0"]
+
+
+
+def test_the_summary_asks_again_for_a_version_read_long_ago(plugin_mod, monkeypatch, summary):
+    """A remembered version is used only while it is younger than
+    FIRMWARE_VERSION_AGE; an older one is read again."""
+    stale = Dev(2, "Desk Plug", "192.168.1.21")
+    p = _host(plugin_mod, monkeypatch, [stale],
+              {("192.168.1.21", "Shelly.GetDeviceInfo"): Resp({"ver": "2.3.0"})})
+    p.last_seen = {}
+    p._live_wanted = lambda dev, now=None: False
+    now = 100_000.0
+    monkeypatch.setattr(plugin_mod.time, "time", lambda: now)
+    p._fw_running = {"192.168.1.21": (now - p.FIRMWARE_VERSION_AGE - 1, "2.2.0",
+                                      "AABBCC000002")}
+    p._menu_health_summary_body()
+    assert p.calls == ["http://192.168.1.21/rpc/Shelly.GetDeviceInfo"]
+    row = next(line for line in summary if line.startswith("Desk"))
+    assert "2.3.0" in row and "2.2.0" not in row

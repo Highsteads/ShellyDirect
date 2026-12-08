@@ -10,7 +10,8 @@
 #              per-device record dropped on delete (named here, not read from
 #              the plugin's own list), the stopped guards in _mark_online,
 #              _mark_offline, _capture_unhandled_fields and _poll_device, and
-#              the far-ahead energy date warning.
+#              the far-ahead energy date warning. A device stopped while its
+#              MAC was read gets no MAC, and no identity stamp, from the read.
 # Author:      CliveS & Claude Opus 5.5
 # Date:        07-12-2026
 # Version:     1.0
@@ -388,3 +389,60 @@ def test_a_poll_on_another_thread_is_not_refused(plugin_mod):
         assert seen == [False]
     finally:
         plugin_mod._POLL_RUN.runs = {}
+
+
+# ── a device stopped while its MAC was being read gets no identity record ───
+
+MINE = "AABBCC000001"
+
+
+def _mac_host(plugin_mod, monkeypatch, dev):
+    """A plugin whose MAC read stops the device before it answers."""
+    p = _plugin(plugin_mod, monkeypatch, [dev])
+    p.mac_verify_secs  = 3600
+    p._identity_bad    = {}
+    p._identity_bad_ip = {}
+    p._confirm_attempt = {}
+    p._identity_cleared = lambda d: None
+    p._mac_held_elsewhere = lambda d, m: ""
+    p.props = []
+    p._update_props = lambda d, changes: p.props.append(changes) or True
+
+    def read_then_stop(ip, **_k):
+        p._stopped_ids.add(dev.id)
+        return MINE
+    p._read_device_mac = read_then_stop
+    return p
+
+
+def test_learning_a_mac_for_a_device_stopped_meanwhile_records_nothing(plugin_mod,
+                                                                       monkeypatch):
+    dev = Dev()
+    p = _mac_host(plugin_mod, monkeypatch, dev)
+    assert p._learn_mac(dev, IP) == ""
+    assert p.props == [] and dev.id not in p._mac_verified
+
+
+def test_an_identity_check_for_a_device_stopped_meanwhile_stamps_nothing(plugin_mod,
+                                                                         monkeypatch):
+    dev = Dev(mac_address=MINE)
+    p = _mac_host(plugin_mod, monkeypatch, dev)
+    assert p._target_ip(dev) == IP
+    assert dev.id not in p._mac_verified
+
+
+def test_finding_a_device_by_mac_after_it_stopped_stamps_nothing(plugin_mod, monkeypatch):
+    dev = Dev(mac_address=MINE)
+    p = _mac_host(plugin_mod, monkeypatch, dev)
+    p._mdns_lookup = lambda mac: "192.168.1.88"
+    p._store_ip = lambda d, ip: None
+    assert p._resolve_by_mac(dev) == "192.168.1.88"
+    assert dev.id not in p._mac_verified
+
+
+def test_a_device_still_running_is_stamped(plugin_mod, monkeypatch):
+    """The other side: with no stop, the identity check records itself."""
+    dev = Dev(mac_address=MINE)
+    p = _mac_host(plugin_mod, monkeypatch, dev)
+    p._read_device_mac = lambda ip, **_k: MINE
+    assert p._target_ip(dev) == IP and dev.id in p._mac_verified

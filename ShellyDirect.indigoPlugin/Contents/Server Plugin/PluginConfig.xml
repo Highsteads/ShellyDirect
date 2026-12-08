@@ -55,7 +55,7 @@ Read from IndigoSecrets.SHELLY_USERNAME / SHELLY_PASSWORD first; these fields ar
 		<Label>Webhook Listener Port:</Label>
 	</Field>
 	<Field id="hlpWebhookPort" type="label" fontSize="mini" alignWithControl="true">
-		<Label>TCP port the plugin listens on for device webhooks, from 1024 to 65535. Change only if another service already uses 8178, then reload the plugin (existing webhooks are re-pointed automatically). Blank means 8178.</Label>
+		<Label>TCP port the plugin listens on for device webhooks, from 1 to 65535. Change only if another service already uses 8178, then reload the plugin (existing webhooks are re-pointed automatically). Blank means 8178.</Label>
 	</Field>
 
 	<Field id="live_connection" type="checkbox" defaultValue="true">

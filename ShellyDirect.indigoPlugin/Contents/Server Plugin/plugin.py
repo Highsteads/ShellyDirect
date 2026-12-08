@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14)
-# Date:        07-12-2026 23:41
-# Version:     4.6.0
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1)
+# Date:        08-12-2026 00:23
+# Version:     4.6.1
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -213,6 +213,23 @@ def device_errors_phrase(errors):
     if len(words) <= 1:
         return "".join(words)
     return f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+class EnergyFigures(tuple):
+    """(today_kwh, month_kwh) from _calc_energy, with .day: the local day
+    those figures belong to, read under the same take of the energy lock."""
+
+    def __new__(cls, today_kwh, month_kwh, day):
+        figures = super().__new__(cls, (today_kwh, month_kwh))
+        figures.day = day
+        return figures
+
+
+def energy_figures_day(host, dev_id, figures):
+    """The day to write as energyDate beside `figures`: the day _calc_energy
+    returned with them, or, for figures that carry none, the recorded day."""
+    day = getattr(figures, "day", None)
+    return day if day else energy_figure_day(host, dev_id)
 
 
 def energy_figure_day(host, dev_id):
@@ -517,6 +534,17 @@ def stale_hook_reason(url, this_ip, devices_by_id, server_ip="", port=0):
     return ""
 
 
+def live_devices_by_id(host):
+    """{device id: (type id, address)} for the stale-hook rule. A channel
+    being moved by _follow_sender counts as at its new address already
+    (AUDIT-P8 N4), so a sibling's restart there does not remove its hooks in
+    the moment before its own address is written."""
+    moving = getattr(host, "_moving_to", None) or {}
+    return {d.id: (d.deviceTypeId,
+                   moving.get(d.id) or d.pluginProps.get("ip_address", "").strip())
+            for d in indigo.devices.iter("self")}
+
+
 def classify_hooks(hooks, this_ip, wanted_urls, devices_by_id, server_ip="", port=0):
     """Sort a Webhook.List into what to delete and which wanted URLs exist.
 
@@ -687,6 +715,16 @@ def firmware_is_newer(offered, running):
         return False
     width = max(len(new), len(old))
     return (new + (0,) * (width - len(new))) > (old + (0,) * (width - len(old)))
+
+
+def offer_is_newer(offered, running):
+    """Whether an update offered by Shelly.CheckForUpdate is worth installing
+    over `running`: False only when both are plain versions and the offered
+    one is not the greater. A version that is not plain numbers cannot be
+    compared, so the Shelly's own offer is believed."""
+    if firmware_version_key(offered) is None or firmware_version_key(running) is None:
+        return True
+    return firmware_is_newer(offered, running)
 
 
 def firmware_offer(available_updates, running):
@@ -1124,15 +1162,32 @@ def dimmer_number(raw):
     return int(value) if math.isfinite(value) else None
 
 
-def note_relay_state(plugin, dev, on_state):
+def note_relay_state(plugin, dev, on_state, since=None):
     """Record a switch state applied that did not move the device as its
     copy saw it. Every state applied is recorded, so a stale poll writing an
     old state, unseen by the memo, cannot make the next real change look like
-    a repeat of the one before."""
+    a repeat of the one before.
+
+    since: for an Indigo command, the monotonic time just before it was sent.
+    A state the memo recorded after that (the live link reporting a relay's
+    own auto-off before the command's reply came back) is newer than the
+    reply, so it is kept: overwriting it would make the next poll report the
+    same switch-off a second time.
+
+    Not covered, on purpose: a command the Shelly accepts but whose state it
+    does not reach or keep, followed within RELAY_REPORT_WINDOW by an outside
+    change to that same state, applied through a device copy read before
+    Indigo wrote the command's state. That change is taken for a repeat and
+    gets no trigger. Telling it apart needs to know which frames the command
+    itself caused, which older firmware does not say, and guessing wrong
+    would fire Switched Outside Indigo for Indigo's own command."""
     lock = getattr(plugin, "_relay_change_lock", None)
     if lock is None:
         return
     with lock:
+        last = plugin._relay_changes.get(dev.id)
+        if since is not None and last is not None and last[1] > since:
+            return
         plugin._relay_changes[dev.id] = (on_state, time.monotonic())
 
 
@@ -1524,6 +1579,15 @@ def price_now(spans, now_utc):
     return None
 
 
+def drop_bound_set(host):
+    """Forget the sign-in's bound set, so the next request walks the devices
+    again. The count lets a walk that was under way when this happened see
+    that what it found may be out of date, so it does not keep it (AUDIT-P8
+    N3)."""
+    host._bound_cache = None
+    host._bound_drops = getattr(host, "_bound_drops", 0) + 1
+
+
 def price_lock(host):
     """The lock that keeps the price light to one pass at a time."""
     lock = getattr(host, "_price_busy", None)
@@ -1582,15 +1646,17 @@ def dialog_text(value):
     return "" if value is None else str(value).strip()
 
 
-def dialog_whole(value, low, high):
+def dialog_whole(value, low, high=None):
     """("blank", None), ("ok", n) or ("bad", None) for a whole number field.
-    A real bool is never a number here."""
+    A real bool is never a number here. `high` None means no upper limit."""
+    def _in_range(number):
+        return low <= number and (high is None or number <= high)
     if isinstance(value, bool):
         return "bad", None
     if isinstance(value, int):
-        return ("ok", value) if low <= value <= high else ("bad", None)
+        return ("ok", value) if _in_range(value) else ("bad", None)
     if isinstance(value, float):
-        if math.isfinite(value) and value.is_integer() and low <= value <= high:
+        if math.isfinite(value) and value.is_integer() and _in_range(value):
             return "ok", int(value)
         return "bad", None
     text = dialog_text(value)
@@ -1598,8 +1664,11 @@ def dialog_whole(value, low, high):
         return "blank", None
     if not (text.isascii() and text.isdigit()):
         return "bad", None
-    number = int(text)
-    return ("ok", number) if low <= number <= high else ("bad", None)
+    try:
+        number = int(text)
+    except ValueError:                  # more digits than int() will read
+        return "bad", None
+    return ("ok", number) if _in_range(number) else ("bad", None)
 
 
 def dialog_price(value):
@@ -1657,10 +1726,12 @@ def validate_other_prefs(values_dict, errors):
         errors["indigo_server_ip"] = ("Enter the Indigo Mac's address as four numbers "
                                       "from 0 to 255, such as 192.168.1.5, or leave it "
                                       "blank.")
-    if dialog_whole(values_dict.get("webhook_port"), 1024, 65535)[0] == "bad":
-        errors["webhook_port"] = ("Enter a whole number from 1024 to 65535, or leave it "
+    # Any real port (AUDIT-P8 N2): one below 1024 worked before 4.5.13, so it
+    # must still save. The hours have no upper limit: more is only slower.
+    if dialog_whole(values_dict.get("webhook_port"), 1, 65535)[0] == "bad":
+        errors["webhook_port"] = ("Enter a whole number from 1 to 65535, or leave it "
                                   "blank for 8178.")
-    if dialog_whole(values_dict.get("battery_stale_hours"), 1, 8760)[0] == "bad":
+    if dialog_whole(values_dict.get("battery_stale_hours"), 1)[0] == "bad":
         errors["battery_stale_hours"] = ("Enter a whole number of hours, 1 or more, or "
                                          "leave it blank for 12.")
     # The thresholds are shown only while the price light is ticked, and
@@ -2712,6 +2783,8 @@ class Plugin(indigo.PluginBase):
         self._configure_guard  = threading.Lock()
         self._components       = {}   # {ip: (ts, set of component keys)}
         self._foreign_warned   = set()# (dev_id, source ip) already reported once
+        self._follow_kept      = set()# (dev_id, sender, stored ip) not moved: still answers there
+        self._moving_to        = {}   # {dev_id: new ip} while _follow_sender moves a Shelly
         # Refuse a webhook whose sender is not the device it names. Off only for
         # a network where a router rewrites the sender's address (NAT).
         self.webhook_source_check = as_bool(prefs.get("webhook_source_check"), True)
@@ -2916,7 +2989,7 @@ class Plugin(indigo.PluginBase):
 
     def deviceStartComm(self, dev):
         self.logger.debug(f"deviceStartComm: {dev.name} ({dev.deviceTypeId})")
-        self._bound_cache = None            # the sign-in's bound set (N2)
+        drop_bound_set(self)                # the sign-in's bound set (N2)
         stopped = getattr(self, "_stopped_ids", None)
         if stopped is not None:
             stopped.discard(dev.id)
@@ -3006,7 +3079,7 @@ class Plugin(indigo.PluginBase):
 
     def deviceStopComm(self, dev):
         self.logger.debug(f"deviceStopComm: {dev.name}")
-        self._bound_cache = None            # the sign-in's bound set (N2)
+        drop_bound_set(self)                # the sign-in's bound set (N2)
         # First, so a poll or start thread still in flight for it writes
         # nothing more and puts back none of the records dropped below.
         stopped = getattr(self, "_stopped_ids", None)
@@ -3303,11 +3376,12 @@ class Plugin(indigo.PluginBase):
             # so in one warning. The command may have arrived, so "failed to
             # send" would contradict it; the state is left alone either way.
             if action.deviceAction == indigo.kDeviceAction.TurnOn:
+                asked = time.monotonic()
                 sent = self._set_output(dev, ip, True)
                 if sent:
                     self._log_activity(f'sent "{dev.name}" on')
                     dev.updateStateOnServer("onOffState", True)
-                    note_relay_state(self, dev, True)
+                    note_relay_state(self, dev, True, since=asked)
                 elif sent is not REPLY_LOST:
                     log(f'failed to send on to "{dev.name}"', level="ERROR")
 
@@ -3315,11 +3389,12 @@ class Plugin(indigo.PluginBase):
                 if is_locked(dev):
                     log(f'[{dev.name}] Turn Off blocked - device is locked', level="WARNING")
                     return
+                asked = time.monotonic()
                 sent = self._set_output(dev, ip, False)
                 if sent:
                     self._log_activity(f'sent "{dev.name}" off')
                     dev.updateStateOnServer("onOffState", False)
-                    note_relay_state(self, dev, False)
+                    note_relay_state(self, dev, False, since=asked)
                 elif sent is not REPLY_LOST:
                     log(f'failed to send off to "{dev.name}"', level="ERROR")
 
@@ -3328,12 +3403,13 @@ class Plugin(indigo.PluginBase):
                 if new_state is False and is_locked(dev):
                     log(f'[{dev.name}] Toggle to Off blocked - device is locked', level="WARNING")
                     return
+                asked = time.monotonic()
                 sent = self._set_output(dev, ip, new_state)
                 if sent:
                     label = "on" if new_state else "off"
                     self._log_activity(f'sent "{dev.name}" toggle -> {label}')
                     dev.updateStateOnServer("onOffState", new_state)
-                    note_relay_state(self, dev, new_state)
+                    note_relay_state(self, dev, new_state, since=asked)
                 elif sent is not REPLY_LOST:
                     log(f'failed to toggle "{dev.name}"', level="ERROR")
 
@@ -3493,12 +3569,13 @@ class Plugin(indigo.PluginBase):
                 log(f'[{dev.name}] Turn On For N Seconds not sent: no IP address '
                     f'configured', level="ERROR")
                 return
+            asked = time.monotonic()
             sent = self._switch_set(ip, chan, True, dev.name, toggle_after=seconds,
                                     **once_if_offline(dev))
             if sent:
                 self._log_activity(f'[{dev.name}] on for {seconds}s')
                 dev.updateStateOnServer("onOffState", True)
-                note_relay_state(self, dev, True)
+                note_relay_state(self, dev, True, since=asked)
             elif sent is not REPLY_LOST:
                 log(f'failed to send on for {seconds}s to "{dev.name}"', level="ERROR")
         except Exception as exc:
@@ -4352,6 +4429,7 @@ class Plugin(indigo.PluginBase):
         reported once per device and sender. No MAC read: nothing happens."""
         if _is_stopping(self):
             return
+        asked = time.time()
         found = self._sender_mac(src_ip)
         mine  = normalise_mac(target.pluginProps.get("mac_address", ""))
         if not found:
@@ -4359,10 +4437,11 @@ class Plugin(indigo.PluginBase):
                               f'so nothing is removed there')
             return
         if found == mine:
-            # The device itself, sending from an address it is not stored at
-            # (AUDIT-P6a N4): move it there, every channel of it together, the
-            # way Discover does, so its events are accepted from now on.
-            self._follow_sender(target, src_ip, mine)
+            # The device's own MAC, sending from an address it is not stored
+            # at (AUDIT-P6a N4): move it there, every channel of it together,
+            # the way Discover does, unless it still answers where it is
+            # (AUDIT-P8 N1). A MAC kept from before this check is read again.
+            self._follow_sender(target, src_ip, mine, since=asked)
             return
         if not mine and not self._mac_stored_elsewhere(found, target):
             self.logger.debug(f'[webhook] "{target.name}" has no MAC stored and {found} '
@@ -4384,14 +4463,27 @@ class Plugin(indigo.PluginBase):
         log(f'[webhook] Ignored an event from {src_ip} for "{target.name}", which '
             f'is at {stored}. {outcome}', level="WARNING")
 
-    def _follow_sender(self, target, src_ip, mac):
+    def _follow_sender(self, target, src_ip, mac, since=None):
         """The device's own MAC was read at `src_ip`, a sender address it is
         not stored at: store that address on every channel of the Shelly
         (AUDIT-P6a N4), unless another device with a different MAC already
         holds it or the plugin is stopping. Said once. The address change
-        restarts each device, and the restart points its webhooks."""
+        restarts each device, and the restart points its webhooks.
+
+        Anything on the network can answer with a Shelly's MAC, so the MAC
+        at the sender alone moves nothing (AUDIT-P8 N1). It must be a read
+        made for this move, not one kept from earlier (N4), and the device's
+        stored address is read too, without the sign-in: only when nothing
+        answers there, or a different Shelly does, is the device moved. While
+        it still answers there with its own MAC the address is left alone,
+        said once at debug. Nothing here sends the sign-in to the sender.
+        While the channels are moved, a webhook pass on the Shelly counts
+        them as at the new address already, so no channel's restart removes
+        another's hooks there (N4)."""
         if _is_stopping(self) or not mac or not src_ip:
             return
+        if since is None:
+            since = time.time()
         for other in indigo.devices.iter("self"):
             if other.deviceTypeId in GATEWAY_CHILD_TYPES:
                 continue
@@ -4400,18 +4492,52 @@ class Plugin(indigo.PluginBase):
                 self.logger.debug(f'[webhook] "{target.name}" sends from {src_ip}, which '
                                   f'"{other.name}" holds; address left alone')
                 return
-        old   = target.pluginProps.get("ip_address", "").strip()
-        moved = []
-        for sib in self._devices_with_mac(mac, target):
+        if self._sender_mac(src_ip, since=since) != mac:
+            self.logger.debug(f'[webhook] "{target.name}": {src_ip} no longer answers '
+                              f'with its MAC {mac}; address left alone')
+            return
+        old = target.pluginProps.get("ip_address", "").strip()
+        if old and old != src_ip:
+            at_old = self._read_device_mac(old, creds=False)
             if _is_stopping(self):
                 return
-            if sib.pluginProps.get("ip_address", "").strip() == src_ip:
-                continue
-            if self._update_props(sib, {"ip_address": src_ip}):
-                self._identity_cleared(sib)
-                self._mac_verified[sib.id] = time.time()
-                moved.append(sib.name)
+            found_old = normalise_mac(at_old)
+            if at_old is not None and found_old in (mac, ""):
+                kept = getattr(self, "_follow_kept", None)
+                if kept is None:
+                    kept = self._follow_kept = set()
+                key = (target.id, src_ip, old)
+                if key not in kept:
+                    kept.add(key)
+                    why = ("still answers there with its own MAC" if found_old
+                           else "answers there with no MAC, so who is there is not known")
+                    self.logger.debug(f'[webhook] "{target.name}" sends from {src_ip} but '
+                                      f'{old} {why}; address left alone')
+                return
+        sibs = [s for s in self._devices_with_mac(mac, target)
+                if s.pluginProps.get("ip_address", "").strip() != src_ip]
+        moving = getattr(self, "_moving_to", None)
+        if moving is None:
+            moving = self._moving_to = {}
+        for sib in sibs:
+            moving[sib.id] = src_ip
+        moved = []
+        try:
+            for sib in sibs:
+                if _is_stopping(self):
+                    return
+                if self._update_props(sib, {"ip_address": src_ip}):
+                    self._identity_cleared(sib)
+                    self._mac_verified[sib.id] = time.time()
+                    moved.append(sib.name)
+        finally:
+            for sib in sibs:
+                moving.pop(sib.id, None)
         if moved:
+            kept = getattr(self, "_follow_kept", None)
+            if kept:
+                ids = {s.id for s in sibs}
+                kept.difference_update({k for k in kept if k[0] in ids})
             log(f"[webhook] {join_names(moved)} now {'sends' if len(moved) == 1 else 'send'} "
                 f"from {src_ip}, which answers with {'its' if len(moved) == 1 else 'their'} "
                 f"own MAC {mac}, so the address is updated from {old or 'none'}.")
@@ -4996,8 +5122,7 @@ class Plugin(indigo.PluginBase):
         return False
 
     def _live_devices_by_id(self):
-        return {d.id: (d.deviceTypeId, d.pluginProps.get("ip_address", "").strip())
-                for d in indigo.devices.iter("self")}
+        return live_devices_by_id(self)
 
     @staticmethod
     def _blu_press_events(dev):
@@ -5177,8 +5302,7 @@ class Plugin(indigo.PluginBase):
             hooks = resp.json().get("hooks", [])
 
             wanted_urls = {url for _, url, _ in wanted}
-            devices_by_id = {d.id: (d.deviceTypeId, d.pluginProps.get("ip_address", "").strip())
-                             for d in indigo.devices.iter("self")}
+            devices_by_id = live_devices_by_id(self)
             delete, have_urls = classify_hooks(
                 hooks, ip, wanted_urls, devices_by_id,
                 getattr(self, "server_ip", ""), getattr(self, "webhook_port", 0))
@@ -5926,7 +6050,7 @@ class Plugin(indigo.PluginBase):
             if new == old:
                 return False
             cur.replacePluginPropsOnServer(new)
-            self._bound_cache = None        # an address may have moved (N2)
+            drop_bound_set(self)            # an address may have moved (N2)
             return True
 
     def _store_ip(self, dev, ip):
@@ -5949,13 +6073,13 @@ class Plugin(indigo.PluginBase):
             return False
         self._identity_bad[dev_id]    = found_mac
         self._identity_bad_ip[dev_id] = ip
-        self._bound_cache = None            # a flag counts at once (N2)
+        drop_bound_set(self)                # a flag counts at once (N2)
         return True
 
     def _identity_cleared(self, dev):
         self._identity_bad.pop(dev.id, None)
         self._identity_bad_ip.pop(dev.id, None)
-        self._bound_cache = None            # a flag counts at once (N2)
+        drop_bound_set(self)                # a flag counts at once (N2)
         self._identity_warned = {k for k in self._identity_warned if k[0] != dev.id}
 
     def _command_ip(self, dev, what="command"):
@@ -6044,20 +6168,23 @@ class Plugin(indigo.PluginBase):
             return "flagged"
         return "unverified"
 
-    def _sender_mac_cached(self, ip):
+    def _sender_mac_cached(self, ip, since=None):
         """The MAC read at a webhook sender's address within SENDER_MAC_TTL,
-        or ""."""
+        or "". With `since`, a read made before that time does not count."""
         hit = (getattr(self, "_sender_macs", None) or {}).get(ip)
         if hit and 0 <= (time.time() - hit[1]) < SENDER_MAC_TTL:
-            return hit[0]
+            if since is None or hit[1] >= since:
+                return hit[0]
         return ""
 
-    def _sender_mac(self, ip):
+    def _sender_mac(self, ip, since=None):
         """The MAC of whatever answers at a webhook sender's address, read
         without credentials and kept for SENDER_MAC_TTL. "" when none was read
-        (no answer, or an answer with no MAC). Never called on the listener's
-        own thread: the callers run on a worker."""
-        cached = self._sender_mac_cached(ip)
+        (no answer, or an answer with no MAC). With `since`, a kept read older
+        than that is read again (AUDIT-P8 N4: a move acts only on a read made
+        for it). Never called on the listener's own thread: the callers run on
+        a worker."""
+        cached = self._sender_mac_cached(ip, since)
         if cached:
             return cached
         found = normalise_mac(self._read_device_mac(ip, creds=False))
@@ -6127,9 +6254,9 @@ class Plugin(indigo.PluginBase):
     def _try_relocate(self, dev):
         """After repeated failures, see whether the device has simply moved.
 
-        Throttled hard, and deliberately silent: plugs switched off at the wall
-        are the normal state in this house, so an absent device must cost a
-        dictionary lookup and no log lines at all.
+        Throttled hard, and deliberately silent: an appliance plug switched off
+        at the wall between uses is absent by design, so an absent device must
+        cost a dictionary lookup and no log lines at all.
         """
         now = time.time()
         if (now - self._relocate_attempt.get(dev.id, 0)) < IDENTITY_RELOCATE_THROTTLE:
@@ -6800,11 +6927,14 @@ class Plugin(indigo.PluginBase):
                              f"be switched back {was_word}.")
         return " ".join(parts)
 
-    def _update_firmware(self, dev):
+    def _update_firmware(self, dev, checked=None):
         """Install the stable update on one device. Returns a sentence.
 
         Only ever called from something a person started (the Update Firmware
-        action, or Update Firmware on All Devices)."""
+        action, or Update Firmware on All Devices). `checked` is what Update
+        Firmware on All Devices' plan has just read for this device, as (ip,
+        offered version, running version): it is used, and not read again,
+        while the device is still at that address."""
         try:
             if (as_bool(dev.pluginProps.get("hold_firmware"), False)
                     or self._firmware_held(dev)):
@@ -6814,21 +6944,21 @@ class Plugin(indigo.PluginBase):
             ip = self._target_ip(dev)
             if not ip:
                 return f"{dev.name} could not be reached"
-            try:
-                target = self._ask_for_update(ip)
-            except Exception as exc:
-                return (f"{dev.name} could not be checked for an update ({exc}), "
-                        f"so nothing was installed")
-            if not target:
-                return f"{dev.name} is already up to date"
-            self._forget_running_version(ip)
-            running = self._running_version(ip, mac=dev.pluginProps.get("mac_address", ""))
-            if running is None:
-                return (f"{dev.name} was not updated, because the version it runs "
-                        f"could not be read")
-            if (firmware_version_key(target) is not None
-                    and firmware_version_key(running) is not None
-                    and not firmware_is_newer(target, running)):
+            if checked and checked[0] == ip:
+                target, running = checked[1], checked[2]
+            else:
+                try:
+                    target = self._ask_for_update(ip)
+                except Exception as exc:
+                    return (f"{dev.name} could not be checked for an update ({exc}), "
+                            f"so nothing was installed")
+                if not target:
+                    return f"{dev.name} is already up to date"
+                running = self._read_running_for_update(ip, dev)
+                if running is None:
+                    return (f"{dev.name} was not updated, because the version it runs "
+                            f"could not be read")
+            if not offer_is_newer(target, running):
                 return f"{dev.name} is already up to date"
             snap_at = time.monotonic()
             before  = self._switch_snapshot(ip)
@@ -6949,7 +7079,7 @@ class Plugin(indigo.PluginBase):
                 for dev in update:
                     if _is_stopping(self):
                         return
-                    results.append(self._update_firmware(dev))
+                    results.append(self._update_firmware(dev, plan["checked"].get(dev.id)))
                 done = [r for r in results if " is now on " in r]
                 log(f"Firmware update finished: {count_words(len(done), 'device')} updated. "
                     + " ".join(r[:1].upper() + r[1:] + "." for r in results + notes))
@@ -6958,16 +7088,26 @@ class Plugin(indigo.PluginBase):
         threading.Thread(target=_run, daemon=True).start()
         return True
 
+    def _read_running_for_update(self, ip, dev):
+        """The version the Shelly runs, read afresh (not from the memory the
+        timed checks use) and only from the device's own Shelly."""
+        self._forget_running_version(ip)
+        return self._running_version(ip, mac=dev.pluginProps.get("mac_address", ""))
+
     def _firmware_plan(self, devs):
         """Sort the Shellys Update Firmware on All Devices was asked to update,
         before anything is sent (finding 123). A held Shelly and one already
         marked offline are left without a request. The rest are asked which
-        stable version they are offered (the read the update makes first
-        anyway): none means up to date. Returns {"update": [devices], "held",
-        "offline", "current", "unchecked": [names], "notes": [sentences for
-        the finished line]}, or None once the plugin is stopping."""
+        stable version they are offered: none, or one that is not newer than
+        the version the Shelly runs, means up to date, so the plan names only
+        the Shellys the update will really install on. These are the reads
+        the update makes first anyway, and it uses them ("checked") rather
+        than asking again. Returns {"update": [devices], "held", "offline",
+        "current", "unchecked": [names], "notes": [sentences for the finished
+        line], "checked": {device id: (ip, offered, running)}}, or None once
+        the plugin is stopping."""
         plan = {"update": [], "held": [], "offline": [], "current": [],
-                "unchecked": [], "notes": []}
+                "unchecked": [], "notes": [], "checked": {}}
         for dev in devs:
             if _is_stopping(self):
                 return None
@@ -6996,11 +7136,18 @@ class Plugin(indigo.PluginBase):
                 plan["notes"].append(f"{name} could not be checked for an update ({exc}), "
                                      f"so nothing was installed")
                 continue
-            if not target:
+            running = self._read_running_for_update(ip, dev) if target else None
+            if target and running is None:
+                plan["unchecked"].append(name)
+                plan["notes"].append(f"{name} was not updated, because the version it "
+                                     f"runs could not be read")
+                continue
+            if not target or not offer_is_newer(target, running):
                 plan["current"].append(name)
                 plan["notes"].append(f"{name} is already up to date")
                 continue
             plan["update"].append(dev)
+            plan["checked"][dev.id] = (ip, target, running)
         return plan
 
     @staticmethod
@@ -7011,6 +7158,10 @@ class Plugin(indigo.PluginBase):
         if update:
             line = (f"Updating firmware on {count_words(len(update), 'Shelly', 'Shellys')}, "
                     f"one at a time, each restarting as it updates: {join_names(update)}.")
+        elif plan["unchecked"]:
+            # Not "no Shelly is offered newer firmware": one that could not
+            # be checked may well be offered it.
+            line = "Nothing will be updated."
         else:
             line = "No Shelly is offered newer firmware, so nothing will be updated."
         for key, why in (("held", "held"), ("offline", "offline or not answering"),
@@ -7778,9 +7929,11 @@ class Plugin(indigo.PluginBase):
             # which would zero the baseline and corrupt today/month kWh.
             total_wh = Plugin._energy_wh(data.get("aenergy") or {}, "total")
             if total_wh is not None:
-                today_kwh, month_kwh = self._calc_energy(dev.id, total_wh)
+                figures = self._calc_energy(dev.id, total_wh)
+                today_kwh, month_kwh = figures
                 kv += energy_state_list(today_kwh, month_kwh)
-                kv += energy_date_list(dev.states, today_kwh, energy_figure_day(self, dev.id))
+                kv += energy_date_list(dev.states, today_kwh,
+                                       energy_figures_day(self, dev.id, figures))
                 if today_kwh is not None:
                     mirror["kwh_today"] = f"{today_kwh:.4f}"
             else:
@@ -8419,9 +8572,11 @@ class Plugin(indigo.PluginBase):
             # Energy is cumulative — skip on a missing/failed EMData read rather than
             # fabricating a 0 that would zero the baseline (phantom kWh spike).
             if total_wh is not None:
-                today_kwh, month_kwh = self._calc_energy(dev.id, total_wh)
+                figures = self._calc_energy(dev.id, total_wh)
+                today_kwh, month_kwh = figures
                 kv += energy_state_list(today_kwh, month_kwh)
-                kv += energy_date_list(dev.states, today_kwh, energy_figure_day(self, dev.id))
+                kv += energy_date_list(dev.states, today_kwh,
+                                       energy_figures_day(self, dev.id, figures))
                 if today_kwh is not None:
                     mirror["kwh_today"] = f"{today_kwh:.4f}"
             else:
@@ -8676,6 +8831,7 @@ class Plugin(indigo.PluginBase):
         held = getattr(self, "_bound_cache", None)
         if held is not None and 0 <= (now - held[0]) < BOUND_SET_SECS:
             return held[1]
+        drops = getattr(self, "_bound_drops", 0)
         bound = set()
         try:
             for dev in indigo.devices.iter("self"):
@@ -8688,7 +8844,10 @@ class Plugin(indigo.PluginBase):
             self.logger.debug(f"bound address check: {exc}")
             return frozenset()
         bound = frozenset(bound)
-        self._bound_cache = (now, bound)
+        # A flag, a props write or a device start or stop during the walk
+        # dropped the set: what was found is used for this request only.
+        if getattr(self, "_bound_drops", 0) == drops:
+            self._bound_cache = (now, bound)
         return bound
 
 
@@ -9387,7 +9546,7 @@ class Plugin(indigo.PluginBase):
                      "_went_offline")
     # Sets of tuples whose first item is the device id.
     _DEVICE_KEYED = ("_identity_warned", "_learn_refused", "_foreign_warned",
-                     "_switch_setting_warned")
+                     "_switch_setting_warned", "_follow_kept")
     # Dicts keyed by the device id as text, as the energy records are.
     _DEVICE_TEXT_KEYED = ("_prov_tick",)
 
@@ -9497,6 +9656,18 @@ class Plugin(indigo.PluginBase):
                     pass
 
     def _calc_energy(self, dev_id, total_wh):
+        """_calc_energy_figures, with the day the figures belong to read under
+        the same take of the energy lock. Returns EnergyFigures: unpacks as
+        (today_kwh, month_kwh), and .day is that day. Read separately, a
+        poll's figure for one day could be dated the next when the live link
+        rolled the device over midnight in between."""
+        lock = getattr(self, "_energy_lock", None) or contextlib.nullcontext()
+        with lock:
+            today_kwh, month_kwh = Plugin._calc_energy_figures(self, dev_id, total_wh)
+            day = energy_figure_day(self, dev_id)
+        return EnergyFigures(today_kwh, month_kwh, day)
+
+    def _calc_energy_figures(self, dev_id, total_wh):
         """Today's and this month's kWh from a lifetime counter reading in Wh.
 
         Returns (today_kwh, month_kwh). Either is None when there is no figure
@@ -9818,8 +9989,8 @@ class Plugin(indigo.PluginBase):
                 continue
             # v3.16.3: a device already known offline has nothing to read, so both
             # warning branches below would fire every midnight for as long as it
-            # stays away. A plug switched off at the wall between uses (washing
-            # machine, tumble dryer) is off by DESIGN, and _mark_offline already
+            # stays away. An appliance plug switched off at the wall between uses
+            # is off by design, and _mark_offline already
             # reported the transition for anything that wants alerting.
             # NB default True — an ABSENT state must not read as offline, or a
             # device that has never reported its status silently stops resetting.
@@ -9857,13 +10028,12 @@ class Plugin(indigo.PluginBase):
                 # Leave the baseline untouched and skip — fabricating a 0 here would
                 # append a bogus history row and zero the baseline (phantom spike).
                 if total_wh is None:
-                    # INFO, not WARNING. The washing machine and tumble dryer
-                    # plugs are switched off at the wall between uses, so at
-                    # midnight they are USUALLY off — which is the house
-                    # working as intended, not a fault. There is also nothing
-                    # to account for: an appliance that was never on used no
-                    # energy. This line ran nightly for ten nights straight and
-                    # was read as a week of corrupted energy figures.
+                    # INFO, not WARNING. An appliance plug switched off at the
+                    # wall between uses is usually off at midnight, which is
+                    # how it is meant to be used, not a fault. There is also
+                    # nothing to account for: an appliance that was never on
+                    # used no energy. Logged as a warning, this line was once
+                    # read as a week of corrupted energy figures.
                     log(f'[{dev.name}] Midnight: no energy reading (device off '
                         f'or unreachable) — baseline left unchanged')
                     continue

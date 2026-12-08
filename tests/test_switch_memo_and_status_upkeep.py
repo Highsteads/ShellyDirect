@@ -10,7 +10,8 @@
 #              device's poll error and memo, and its first change says "since
 #              the device started". A non-bool output gets one debug line, and
 #              an empty status writes nothing and does not mark the device
-#              online.
+#              online. A command's reply that comes back after a newer state
+#              was recorded does not overwrite it.
 # Author:      CliveS & Claude Opus 5.5
 # Date:        07-12-2026
 # Version:     1.0
@@ -244,3 +245,46 @@ def test_a_status_with_nothing_writable_makes_no_empty_write(rig):
     dev.updateStatesOnServer = lambda kv: calls.append(list(kv))
     _apply(rig, dev, {"id": 0, "output": None})
     assert calls == []
+
+
+# ── a command's late reply does not overwrite a newer state ──────────────────
+
+def _command_with_frames(rig, dev, word, frames):
+    """Indigo's command, with the live link applying `frames` to the device
+    while the request is in flight (before the reply comes back)."""
+    kda = rig.mod.indigo.kDeviceAction
+
+    def _set_output(d, ip, on):
+        rig.p._switch_cmd_at[(IP, 0)] = time.monotonic()
+        for frame in frames:
+            _apply(rig, dev, frame)
+        return True
+
+    rig.p._command_ip   = lambda d, *a, **k: IP
+    rig.p._set_output   = _set_output
+    rig.p._log_activity = lambda msg: None
+    dev.enabled = True
+    dev.onState = dev.states["onOffState"]
+    rig.p.actionControlDevice(types.SimpleNamespace(deviceAction=getattr(kda, word)), dev)
+
+
+def test_a_turn_on_reply_after_the_auto_off_gives_one_trigger_not_two(rig):
+    """Indigo turns on a relay that switches itself off. The link reports its
+    own on and then the timer's off before the Turn On reply comes back; the
+    reply writes on. The next poll reads off: that is the switch-off already
+    reported, not a second one."""
+    dev = Dev(on=False)
+    _command_with_frames(rig, dev, "TurnOn", [
+        {"id": 0, "output": True, "source": "WS_in", "tag": "indigo"},
+        {"id": 0, "output": False, "source": "timer", "tag": "indigo"},
+    ])
+    assert dev.states["onOffState"] is True                              # the reply's write
+    _apply(rig, dev, {"id": 0, "output": False, "source": "timer", "tag": "indigo"})
+    assert rig.fired == [("switchedOutsideIndigo", {"who": "the device's own timer"})]
+
+
+def test_a_command_reply_still_records_when_nothing_newer_came_in(rig):
+    dev = Dev(on=False)
+    rig.p._relay_changes[dev.id] = (False, time.monotonic() - 5)
+    _command_with_frames(rig, dev, "TurnOn", [])
+    assert rig.p._relay_changes[dev.id][0] is True

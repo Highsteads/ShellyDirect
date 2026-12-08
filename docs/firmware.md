@@ -28,7 +28,7 @@ An update counts as waiting only when the list holds a **stable** version that i
 
 ## Installing updates
 
-- **Plugins → Shelly Direct → Update Firmware on All Devices...** updates every Shelly in turn. It opens a dialog first, and **Cancel** sends nothing. When you click **Update Firmware**, the Event Log names the Shellys it will update and those it leaves alone, held, offline or already up to date, before any update is sent. A Shelly already marked offline is not asked at all.
+- **Plugins → Shelly Direct → Update Firmware on All Devices...** updates every Shelly in turn. It opens a dialog first, and **Cancel** sends nothing. When you click **Update Firmware**, the Event Log names the Shellys it will update and those it leaves alone, held, offline or already up to date, before any update is sent. A Shelly offered a version that is not newer than the one it runs counts as up to date, so every Shelly named for an update really is updated. A Shelly already marked offline is not asked at all.
 - The **Update Firmware** action updates one device, so you can do it from an action group or a schedule — at three in the morning, say.
 
 Nothing the plugin does by itself ever installs an update. For each Shelly, when you start one, the plugin:

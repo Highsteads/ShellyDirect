@@ -6,7 +6,9 @@
 #              figure, once a day, and never for an offline device), and
 #              deviceErrors, the Shelly's own errors list in words (written
 #              only when it changes, from a poll's whole status). The real
-#              poll and status methods are driven; no request is added.
+#              poll and status methods are driven; no request is added. The
+#              figures carry the day they were worked out for, and the cover,
+#              colour light and meter polls report errors too.
 # Author:      CliveS & Claude Opus 5.5
 # Date:        07-12-2026
 # Version:     1.0
@@ -232,6 +234,49 @@ def test_the_em_poll_dates_its_figure_too(plugin_mod, monkeypatch, lines):
     assert len(p.requests) == 2
 
 
+
+def test_a_roll_over_by_the_link_between_figure_and_date_keeps_the_figures_day(
+        plugin_mod, monkeypatch, lines):
+    """A poll works out the day's figure just before midnight, and the live
+    link rolls the device over to the next day before the poll writes it:
+    the figure is still dated by the day it was worked out for."""
+    clock = Clock(monkeypatch, plugin_mod, "2026-12-08")
+    dev = Dev()
+    p = make(plugin_mod, monkeypatch, [dev])
+    p._calc_energy(7, 100_000.0)                     # the day's baseline
+    real_list, rolled = plugin_mod.energy_state_list, []
+
+    def state_list_then_link(today_kwh, month_kwh):
+        if not rolled:
+            rolled.append(True)
+            clock.set("2026-12-09")
+            p._calc_energy(7, 100_500.0)             # the link, after midnight
+        return real_list(today_kwh, month_kwh)
+    monkeypatch.setattr(plugin_mod, "energy_state_list", state_list_then_link)
+    p.reply = {"output": True, "aenergy": {"total": 100_400.0}}
+    p._poll_relay(dev)
+    assert rolled and dev.written("energyKwhToday") == [pytest.approx(0.4)]
+    assert dev.written("energyDate") == ["2026-12-08"]
+
+
+def test_the_figures_carry_the_day_they_were_worked_out_for(plugin_mod, monkeypatch):
+    Clock(monkeypatch, plugin_mod, "2026-12-08")
+    p = make(plugin_mod, monkeypatch)
+    p._calc_energy(7, 100_000.0)
+    figures = p._calc_energy(7, 100_250.0)
+    assert tuple(figures) == (pytest.approx(0.25), pytest.approx(0.25))
+    assert figures.day == "2026-12-08"
+    assert plugin_mod.energy_figures_day(p, 7, (0.1, 0.1)) == "2026-12-08", \
+        "figures with no day fall back to the recorded one"
+
+
+def test_no_day_figure_means_no_date(plugin_mod):
+    """A held reading whose last figure is another day's gives no day figure,
+    and then no date is written beside it either."""
+    assert plugin_mod.energy_date_list({}, None, "2026-12-08") == []
+    assert plugin_mod.energy_date_list({}, 0.0, "2026-12-08") == \
+        [{"key": "energyDate", "value": "2026-12-08"}]
+
 # ── 2. deviceErrors (finding 156) ───────────────────────────────────────────
 
 def _warnings(lines):
@@ -316,6 +361,37 @@ def test_a_stopped_device_gets_neither_state(plugin_mod, monkeypatch, lines):
     p._poll_relay(dev)
     assert dev.batches == [] and lines == []
 
+
+
+def test_a_cover_reports_its_errors_too(plugin_mod, monkeypatch, lines):
+    dev = Dev(type_id="shellyCover")
+    p = make(plugin_mod, monkeypatch, [dev])
+    p.reply = {"state": "stopped", "current_pos": 40, "errors": ["obstruction"]}
+    p._poll_cover(dev)
+    assert dev.written("deviceErrors") == ["obstruction"] and len(p.requests) == 1
+
+
+def test_a_colour_light_reports_its_errors_too(plugin_mod, monkeypatch, lines):
+    dev = Dev(type_id="shellyRGBW")
+    p = make(plugin_mod, monkeypatch, [dev])
+    p._rgbw_set_component = lambda dev, ip: "RGBW"
+    p.reply = {"output": True, "brightness": 50, "errors": ["overtemp"]}
+    p._poll_rgbw(dev)
+    assert dev.written("deviceErrors") == ["too hot"] and len(p.requests) == 1
+
+
+def test_an_energy_meter_reports_its_errors_too(plugin_mod, monkeypatch, lines):
+    dev = Dev(type_id="shellyEM")
+    p = make(plugin_mod, monkeypatch, [dev])
+
+    def rget(url, *a, **k):
+        p.requests.append(url)
+        if "EM1Data" in url:
+            return Resp({"total_act_energy": 12_345.0})
+        return Resp({"act_power": 100.0, "voltage": 240.0, "errors": ["ctype_not_set"]})
+    p._rget = rget
+    p._poll_em(dev)
+    assert dev.written("deviceErrors") == ["clamp type not set"] and len(p.requests) == 2
 
 # ── 3. the declarations ─────────────────────────────────────────────────────
 

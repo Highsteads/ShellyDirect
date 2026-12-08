@@ -70,10 +70,12 @@ def test_a_never_saved_install_with_its_own_types_saves(plugin_mod, no_secrets):
 
 
 @pytest.mark.parametrize("field,good,bad", [
-    ("webhook_port",        ["", "8178", 8178, " 8178 ", "1024", "65535", None],
-                            ["80", "abc", "70000", "8178.5", "81²78", True, "-8178"]),
-    ("battery_stale_hours", ["", "12", 12, "1", 12.0],
-                            ["0", "-1", "x", "nan", "inf", "1²", False]),
+    ("webhook_port",        ["", "8178", 8178, " 8178 ", "1024", "65535", None,
+                             "1", "80", "443", "1023", 80],
+                            ["0", 0, "abc", "70000", "65536", "8178.5", "81²78", True, False,
+                             "-8178"]),
+    ("battery_stale_hours", ["", "12", 12, "1", 12.0, "8760", "8761", "100000", 100000],
+                            ["0", "-1", "x", "nan", "inf", "1²", False, True, "9" * 5000]),
     ("indigo_server_ip",    ["", "192.168.1.5", "indigo-mac.local", "indigo", None],
                             ["192.168.1.300", "192.168.1", "http://192.168.1.5", "192.168.1.x",
                              "192.168.1.5:8176", "192.168.1.²", "two words"]),

@@ -7,6 +7,20 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.6.1 — 8 December 2026
+
+The last fixes from the review, all small.
+
+A Shelly whose webhook arrives from a new address is no longer moved there while its old address still answers as that Shelly. The plugin now asks the old address first, without the sign-in, and moves the device only when it does not answer or answers as a different Shelly. The sign-in is never sent to the new address before the move is made and checked. A two-channel Shelly that does move keeps its webhooks, where it used to have them deleted and made again.
+
+**Update Firmware on All Devices** now compares the version a Shelly is offered with the version it runs before it writes its plan, so a Shelly that is already up to date is listed as up to date and not as one about to restart. The update then uses what the plan read, so no Shelly is asked twice. A Shelly whose running version cannot be read is left alone and named as not checked.
+
+Energy Date is now taken with the figure it describes, so just after midnight yesterday's figure can no longer be shown with today's date. A relay that switches itself off before the reply to Indigo's Turn On comes back now fires Switched Outside Indigo once, where it could fire twice.
+
+In Configure, the Webhook Listener Port takes any number from 1 to 65535 again (4.5.13 had refused ports below 1024), and the battery silence limit has no upper limit.
+
+Nothing here adds a request to a Shelly on a timer.
+
 ## 4.6.0 — 7 December 2026
 
 A feature release that adds to what the plugin tells you, without changing anything it already did.

@@ -8,6 +8,8 @@
 #              update with its put-back of the outputs afterwards. The real
 #              Plugin methods are driven, with requests.get replaced by a
 #              recorder, and the tests assert on the requests actually sent.
+#              Update Firmware on All Devices plans only versions newer than
+#              the running one, and the update uses the plan's reads.
 # Author:      CliveS & Claude Fable 5.2
 # Date:        07-12-2026
 # Version:     1.0
@@ -1299,3 +1301,54 @@ def test_update_all_has_a_confirm_step():
     assert item.find("ConfigUI") is not None and item.find("ConfirmMessage") is None
     text = " ".join(f.findtext("Label") or "" for f in item.iter("Field"))
     assert "restarts" in text and "Cancel" in text and "Hold Firmware" in text
+
+
+# ── the plan compares the offered version with the running one ──────────────
+
+@pytest.mark.parametrize("listed", ["2.2.0", "2.0.3"])
+def test_update_all_does_not_plan_an_update_that_is_not_newer(rig, listed):
+    """A Shelly on 2.2.0 that CheckForUpdate still offers 2.2.0 (or 2.0.3) is
+    named as up to date in the plan, not as one about to restart."""
+    rig.house(FwDev())
+    wire = rig.wire({"Shelly.CheckForUpdate": [Resp({"stable": {"version": listed}})],
+                     "Shelly.GetDeviceInfo":  [Resp(INFO_220)]})
+    rig.p.menuUpdateFirmwareAll()
+    infos = levels(rig, "INFO")
+    plan = [m for m in infos if m.startswith(("Updating firmware", "No Shelly"))]
+    assert plan == ["No Shelly is offered newer firmware, so nothing will be updated. "
+                    "Left alone, already up to date: Desk Lamp Plug."]
+    assert wire.sent() == ["Shelly.CheckForUpdate", "Shelly.GetDeviceInfo"]
+    finished = [m for m in infos if m.startswith("Firmware update finished")]
+    assert "Desk Lamp Plug is already up to date" in finished[0]
+
+
+def test_update_all_does_not_ask_again_what_its_plan_has_read(rig):
+    rig.house(FwDev())
+    wire = rig.wire(_update_script())
+    rig.p.menuUpdateFirmwareAll()
+    assert len(wire.sent("Shelly.CheckForUpdate")) == 1
+    assert len(wire.sent("Shelly.GetDeviceInfo")) == 2       # the plan's, and the read-back
+    assert any("Desk Lamp Plug is now on 2.3.0" in m for m in levels(rig, "INFO"))
+
+
+def test_update_all_leaves_a_shelly_whose_running_version_cannot_be_read(rig):
+    rig.house(FwDev())
+    wire = rig.wire({"Shelly.CheckForUpdate": [Resp({"stable": {"version": "2.3.0"}})],
+                     "Shelly.GetDeviceInfo":  [read_timeout]})
+    rig.p.menuUpdateFirmwareAll()
+    assert "Shelly.Update" not in wire.sent()
+    infos = levels(rig, "INFO")
+    plan = [m for m in infos if m.startswith(("Updating firmware", "No Shelly", "Nothing will"))]
+    assert plan == ["Nothing will be updated. "
+                    "Left alone, could not be checked: Desk Lamp Plug."]
+    assert not any("No Shelly is offered" in m for m in infos), \
+        "a Shelly that could not be checked may be offered newer firmware"
+
+
+def test_an_update_whose_shelly_moved_since_the_plan_reads_again(rig):
+    """The plan's reads are used only at the address they were made at."""
+    dev  = rig.house(FwDev())
+    wire = rig.wire(_update_script())
+    said = rig.p._update_firmware(dev, ("192.168.1.99", "2.3.0", "2.2.0"))
+    assert said == "Desk Lamp Plug is now on 2.3.0"
+    assert len(wire.sent("Shelly.CheckForUpdate")) == 1

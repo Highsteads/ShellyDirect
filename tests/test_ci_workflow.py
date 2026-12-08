@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 # Filename:    test_ci_workflow.py
 # Description: The GitHub workflow runs the suite in three time zones with
-#              pinned test tools, and a failing test fails the job
+#              pinned test tools, and a failing test fails the job: nothing
+#              may skip the test step, let it fail quietly, or set its zone
 # Author:      CliveS & Claude Opus 5.5
 # Date:        07-12-2026 23:20 GMT
 # Version:     1.0
@@ -91,3 +92,57 @@ def test_the_suite_runs_in_three_zones():
     zones = [z.strip().strip("\"'") for z in m.group(1).split(",")]
     assert sorted(zones) == sorted(ZONES)
     assert re.search(r"^\s*TZ:\s*\$\{\{\s*matrix\.tz\s*\}\}\s*$", text, re.M)
+
+
+def step_blocks(text):
+    """Each item of the job's `steps:` list as its own block of lines."""
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if re.match(r"^\s*steps:\s*$", line))
+    base  = len(lines[start]) - len(lines[start].lstrip())
+    blocks = []
+    for line in lines[start + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= base:
+            break                                   # past the steps list
+        if re.match(r"^\s*-\s", line):
+            blocks.append([line])
+        elif blocks:
+            blocks[-1].append(line)
+    return ["\n".join(block) for block in blocks]
+
+
+def _keys(block):
+    """The keys a step block sets, `- ` stripped from the first."""
+    return [m.group(1) for m in re.finditer(r"^\s*(?:-\s+)?([A-Za-z_-]+):", block, re.M)]
+
+
+def _test_step(text):
+    found = [b for b in step_blocks(text) if "pytest tests" in b]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def test_the_step_reader_sees_each_step():
+    sample = ("jobs:\n  t:\n    steps:\n      - uses: a\n      - name: b\n"
+              "        if: false\n        run: x\n  other:\n    runs-on: y\n")
+    blocks = step_blocks(sample)
+    assert len(blocks) == 2 and "if" in _keys(blocks[1]) and "runs-on" not in blocks[1]
+
+
+def test_nothing_lets_a_failing_test_pass_the_job():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "continue-on-error" not in text
+    assert not re.search(r"^\s*defaults:\s*$", text, re.M)
+
+
+def test_the_test_step_always_runs():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "if" not in _keys(_test_step(text))
+    job_head = text.split("steps:", 1)[0].split("jobs:", 1)[1]
+    assert not re.search(r"^\s*if:", job_head, re.M)
+
+
+def test_only_the_matrix_sets_the_time_zone():
+    text  = WORKFLOW.read_text(encoding="utf-8")
+    sets  = re.findall(r"^\s*TZ:\s*(.*)$", text, re.M)
+    assert sets == ["${{ matrix.tz }}"]
+    assert not re.search(r"^\s*TZ:", _test_step(text), re.M)
