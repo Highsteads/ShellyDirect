@@ -86,7 +86,7 @@ def rig(plugin_mod, monkeypatch):
     p._link_wrong          = {}
     fired = []
     p._fire_trigger             = lambda type_id, dev_id, props=None: fired.append((type_id, props))
-    p._calc_energy              = lambda dev_id, wh: (0.5, 5.0)
+    p._calc_energy              = lambda dev_id, wh, **_k: (0.5, 5.0)
     p._capture_unhandled_fields = lambda *a, **k: None
     p._check_power_alert        = lambda dev, watts: None
     p._mirror_states            = lambda *a, **k: None

@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1)
-# Date:        08-12-2026 11:55
-# Version:     4.7.1
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2)
+# Date:        08-12-2026 12:54
+# Version:     4.7.2
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -291,6 +291,43 @@ def set_energy_carry(entry, key, wh):
         entry.pop(key, None)
 
 
+def stored_energy_number(value):
+    """A number read back from the energy file (a baseline, a reading, a
+    time), as a float. None for anything that is not a finite number at or
+    above zero: text, null, a bool, a list, NaN or infinity, or a negative,
+    from a damaged or hand-edited file. The carries' own test, without
+    turning the unreadable into 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
+
+
+def reset_step_is_a_climb(undo, total_wh, max_w, now):
+    """True when a reading at or above a believed reset's old day baseline
+    is a new counter climbing there, False when it is the old total coming
+    back (v4.7.2). `undo` is the reset's undo record, `max_w` the most the
+    device can draw and `now` the wall clock.
+
+    The step is measured from the record's own copy of the last reading
+    taken (seen_wh) over the time since it (seen_ts). It is a glitch when it
+    is MORE than the device could have drawn in that time, and the time is
+    never taken as under RESET_CLIMB_MIN_S.
+
+    With no usable time (a record written by 4.7.0 or 4.7.1, or a damaged
+    one) the time is RESET_CLIMB_MIN_S, and a time ahead of now (the clock
+    stepped back) comes to the same through the floor. With no usable last
+    reading, or one above this reading (a counter does not fall), the step
+    is the whole reading. So a record from before this rule is still undone
+    as 4.7.1 undid it."""
+    seen_wh = stored_energy_number(undo.get("seen_wh"))
+    step_wh = total_wh if seen_wh is None or seen_wh > total_wh else total_wh - seen_wh
+    seen_ts = stored_energy_number(undo.get("seen_ts"))
+    since_s = RESET_CLIMB_MIN_S if seen_ts is None else max(now - seen_ts, RESET_CLIMB_MIN_S)
+    return step_wh <= max_w * since_s / 3600.0
+
+
 def energy_figure_kwh(entry, period, total_wh):
     """One period's figure in kWh ("day" or "month") from a lifetime total:
     what the counter has added since the period's baseline, plus the
@@ -391,6 +428,23 @@ RESET_UNDO_EXTRA_DAYS = 1   # v4.7.1: the undo record of a believed counter rese
                             # 00:01) is still undone. No more, so a real reset is
                             # never undone by the new counter climbing past the old
                             # baseline days later.
+# v4.7.2: telling a glitch coming back from a new counter climbing. A reading
+# at or above the old day baseline in the undo record used to undo the reset
+# whatever it was, and after a REAL reset a new counter reaches that figure
+# simply by climbing. A glitch comes back in ONE reading. A new counter gets
+# there no faster than the device can draw. So the step from the reading
+# before is set against the most the device could have drawn in the time
+# between the two: a bigger step is a glitch (undo), anything else is a climb
+# (the reset was real, and the record is dropped).
+RESET_CLIMB_MAX_W = 10000.0      # the most a relay or plug channel is taken to
+                                 # draw. A 16 A channel is under 4 kW, so this is
+                                 # headroom, not a rating.
+RESET_CLIMB_MAX_EM_W = 300000.0  # and an energy meter: three 400 A clamps at
+                                 # 230 V are 276 kW.
+RESET_CLIMB_MIN_S = 120.0        # the time between two readings is never taken
+                                 # as less than this. A Shelly can add its energy
+                                 # in lumps, and two readings can arrive a second
+                                 # apart (the poll thread and the link thread).
 ENERGY_SAVE_MIN_SECS = 300   # energy_data.json is saved at most this often when
                              # a baseline changes during the day, as well as at
                              # midnight and shutdown, so a crash loses minutes of
@@ -8246,7 +8300,7 @@ class Plugin(indigo.PluginBase):
             # which would zero the baseline and corrupt today/month kWh.
             total_wh = Plugin._energy_wh(data.get("aenergy") or {}, "total")
             if total_wh is not None:
-                figures = self._calc_energy(dev.id, total_wh)
+                figures = self._calc_energy(dev.id, total_wh, max_w=RESET_CLIMB_MAX_W)
                 today_kwh, month_kwh = figures
                 kv += energy_state_list(today_kwh, month_kwh)
                 kv += energy_date_list(dev.states, today_kwh,
@@ -8891,7 +8945,7 @@ class Plugin(indigo.PluginBase):
             # Energy is cumulative — skip on a missing/failed EMData read rather than
             # fabricating a 0 that would zero the baseline (phantom kWh spike).
             if total_wh is not None:
-                figures = self._calc_energy(dev.id, total_wh)
+                figures = self._calc_energy(dev.id, total_wh, max_w=RESET_CLIMB_MAX_EM_W)
                 today_kwh, month_kwh = figures
                 kv += energy_state_list(today_kwh, month_kwh)
                 kv += energy_date_list(dev.states, today_kwh,
@@ -9987,19 +10041,23 @@ class Plugin(indigo.PluginBase):
                 except OSError:
                     pass
 
-    def _calc_energy(self, dev_id, total_wh):
+    def _calc_energy(self, dev_id, total_wh, max_w=RESET_CLIMB_MAX_W):
         """_calc_energy_figures, with the day the figures belong to read under
         the same take of the energy lock. Returns EnergyFigures: unpacks as
         (today_kwh, month_kwh), and .day is that day. Read separately, a
         poll's figure for one day could be dated the next when the live link
-        rolled the device over midnight in between."""
+        rolled the device over midnight in between.
+
+        max_w (v4.7.2) is the most this kind of device can draw, given by the
+        caller so that nothing is read from Indigo inside the energy lock."""
         lock = getattr(self, "_energy_lock", None) or contextlib.nullcontext()
         with lock:
-            today_kwh, month_kwh = Plugin._calc_energy_figures(self, dev_id, total_wh)
+            today_kwh, month_kwh = Plugin._calc_energy_figures(self, dev_id, total_wh,
+                                                               max_w)
             day = energy_figure_day(self, dev_id)
         return EnergyFigures(today_kwh, month_kwh, day)
 
-    def _calc_energy_figures(self, dev_id, total_wh):
+    def _calc_energy_figures(self, dev_id, total_wh, max_w=RESET_CLIMB_MAX_W):
         """Today's and this month's kWh from a lifetime counter reading in Wh.
 
         Returns (today_kwh, month_kwh). Either is None when there is no figure
@@ -10007,6 +10065,10 @@ class Plugin(indigo.PluginBase):
         whose last good figure belongs to an earlier day or month): the caller
         then writes nothing for it rather than a made-up value. A first-ever
         reading of 0 is held until a second reading agrees, and reads 0 meanwhile.
+
+        max_w is the most the device can draw, in watts. It is used only to
+        tell a glitch coming back from a new counter climbing after a believed
+        counter reset (reset_step_is_a_climb).
         """
         key       = str(dev_id)
         today_str = str(_today())
@@ -10055,15 +10117,48 @@ class Plugin(indigo.PluginBase):
             # from this reading and starts a new month's baseline if the
             # month turned. Putting the old day baseline back under today's
             # date would show yesterday's use as today's.
+            # v4.7.2 - a reading at or above the old day baseline is only
+            # the old total coming back when it got there in one step bigger
+            # than the device could have drawn since the reading before
+            # (reset_step_is_a_climb). A smaller step is the new counter of a
+            # real reset climbing past the old figure: nothing is undone, no
+            # row is touched, the record is dropped (a climb is the ordinary
+            # end of a real reset, so nothing is logged) and the reading
+            # carries on down the ordinary path. The record keeps its own
+            # copy of the last reading taken and its time (seen_wh,
+            # seen_ts), written with the record and at the foot of this
+            # function. Its own copy, because the timed midnight reset
+            # moves last_total_wh to a reading this rule has not judged.
+            # "At the old baseline" starts ENERGY_JITTER_WH under it. A true
+            # total can first come back as an older status a few tenths of
+            # a Wh under a baseline taken moments before (the jitter that
+            # constant is for). Left unjudged, that reading would be kept as
+            # the reading before, and the next one, a few Wh on, would look
+            # like a climb.
+            # A record that is not a table, or whose day baseline is not a
+            # number (a damaged file), is dropped: there is nothing in it
+            # to put back.
             undo = entry.get("reset_undo")
-            if undo:
-                undo_age = _days_between(undo.get("date"), today_str)
+            if "reset_undo" in entry:
+                undo_base = (stored_energy_number(undo.get("day_baseline_wh"))
+                             if isinstance(undo, dict) else None)
+                undo_age  = (_days_between(undo.get("date"), today_str)
+                             if undo_base is not None else None)
                 if undo_age is None or not 0 <= undo_age <= RESET_UNDO_EXTRA_DAYS:
                     entry.pop("reset_undo", None)
-                elif total_wh >= undo.get("day_baseline_wh", float("inf")):
+                elif total_wh < undo_base - ENERGY_JITTER_WH:
+                    pass                      # still under the old total: keep watching
+                elif reset_step_is_a_climb(undo, total_wh, max_w, time.time()):
+                    entry.pop("reset_undo", None)
+                    self._energy_dirty = True
+                else:
                     entry["day_baseline_wh"]   = undo["day_baseline_wh"]
-                    entry["month_baseline_wh"] = undo.get("month_baseline_wh",
-                                                          undo["day_baseline_wh"])
+                    # A month baseline that is not a number falls back to
+                    # the day's, as an absent one always has.
+                    entry["month_baseline_wh"] = (
+                        undo["month_baseline_wh"]
+                        if stored_energy_number(undo.get("month_baseline_wh")) is not None
+                        else undo["day_baseline_wh"])
                     # v4.7.0: and the carries as they were BEFORE that reset
                     # (nothing, unless a real reset came earlier the same
                     # day). The use the "reset" carried over is inside the
@@ -10180,6 +10275,10 @@ class Plugin(indigo.PluginBase):
                     "month_date":        str(entry.get("month_date") or ""),
                     "day_carry_wh":      energy_carry_wh(entry, "day_carry_wh"),
                     "month_carry_wh":    energy_carry_wh(entry, "month_carry_wh"),
+                    # v4.7.2: the last reading taken and when, for telling
+                    # a glitch coming back from a new counter climbing.
+                    "seen_wh":           total_wh,
+                    "seen_ts":           time.time(),
                 }
                 entry["day_baseline_wh"]   = total_wh
                 entry["day_date"]          = today_str
@@ -10276,11 +10375,16 @@ class Plugin(indigo.PluginBase):
                 if day_ahead:
                     self._say_future_energy_date(day_date_s, today_str)
                 elif banked_days is not None and 0 < banked_days <= STALE_BANK_MAX_DAYS:
-                    entry.setdefault("history", []).append({
-                        "date": entry.get("day_date", ""),
-                        "kwh":  round(stale_kwh, 4),
-                    })
-                    entry["history"] = entry["history"][-HISTORY_DAYS:]
+                    # v4.7.2: a history that is not a list (a damaged file)
+                    # is left as it is and no row is banked. The append used
+                    # to raise on it, and an undo that turns the day now
+                    # comes this way.
+                    if isinstance(entry.setdefault("history", []), list):
+                        entry["history"].append({
+                            "date": entry.get("day_date", ""),
+                            "kwh":  round(stale_kwh, 4),
+                        })
+                        entry["history"] = entry["history"][-HISTORY_DAYS:]
                 elif stale_kwh > 0:
                     log(f"[dev {dev_id}] energy baseline was {banked_days} days stale "
                         f"({entry.get('day_date','?')} -> {today_str}); "
@@ -10315,6 +10419,17 @@ class Plugin(indigo.PluginBase):
             entry["last_month_kwh"] = month_kwh
             entry["last_kwh_date"]  = today_str   # the day these figures belong to
             entry["last_total_wh"]  = total_wh    # the last total applied, for the step-back test
+            # v4.7.2: while a believed reset's undo record lives, each
+            # reading taken is kept in it with its time, so the next one is
+            # judged on the step from this one. Marked for saving, so a
+            # restart knows the last reading too. A held low reading never
+            # reaches here: it is not taken. A device with no record reads
+            # no clock and gains no key.
+            undo = entry.get("reset_undo")
+            if isinstance(undo, dict):
+                undo["seen_wh"]    = total_wh
+                undo["seen_ts"]    = time.time()
+                self._energy_dirty = True
             self.energy_data[key]   = entry
         return today_kwh, month_kwh
 

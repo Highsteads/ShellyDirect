@@ -349,7 +349,7 @@ def test_a_status_without_apower_is_not_a_poll_error(plugin_mod, monkeypatch):
     host = types.SimpleNamespace(
         logger=_logger(), log_activity=False, _switch_changed={}, power_alert_active={},
         _get_total_wh=plugin_mod.Plugin._get_total_wh,
-        _calc_energy=lambda dev_id, wh: (0.0, 0.0),
+        _calc_energy=lambda dev_id, wh, **_k: (0.0, 0.0),
         _mirror_states=lambda *a, **k: None,
         _capture_unhandled_fields=lambda *a, **k: None,
         _mark_online=lambda d: None, _fire_trigger=lambda *a, **k: None)

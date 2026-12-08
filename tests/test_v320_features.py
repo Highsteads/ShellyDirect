@@ -110,7 +110,7 @@ def _relay_host(plugin_mod, payload):
         _pref_int=plugin_mod.Plugin._pref_int,
         _rget=lambda url, params=None, timeout=None: FakeResp(payload),
         _get_total_wh=plugin_mod.Plugin._get_total_wh,
-        _calc_energy=lambda dev_id, wh: (0.0, 0.0),
+        _calc_energy=lambda dev_id, wh, **_k: (0.0, 0.0),
         _check_power_alert=lambda dev, w: None,
         _mirror_states=lambda dev, m: None,
         _capture_unhandled_fields=lambda dev, data, extra_handled=None: None,

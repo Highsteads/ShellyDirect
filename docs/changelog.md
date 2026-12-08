@@ -7,6 +7,18 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.7.2 — 8 December 2026
+
+A second follow-up to 4.7.0, from the independent check of 4.7.1. Nothing new is sent to a Shelly.
+
+**A new counter is no longer mistaken for a glitch coming back.** After a Shelly's energy counter has really been reset, the new counter climbs, and if it passed the old figure on the day of the reset or the day after the plugin took that for the old total coming back and put the old starting totals back, which left Energy Today and Energy This Month too low. The plugin now tells the two apart by how fast the total got there. A glitch comes back in one reading, with far more than the device could have used since the reading before, and a new counter gets there no faster than the device can draw power. The plugin allows 10 kW for a plug or relay and 300 kW for an energy meter, and never takes the time between two readings as less than two minutes. A new counter that passes the old figure is left alone and nothing is logged.
+
+The [Energy tracking](energy.md) page says what can still go wrong. The short of it is a glitch followed by a long gap with no readings on a Shelly that has measured very little in its life.
+
+An energy file that has been edited by hand and holds something that is not a number where the plugin keeps its note of a reset no longer stops the energy figures for that device.
+
+Built, not yet proven on a real counter reset, like the rest of the carry-on from 4.7.0.
+
 ## 4.7.1 — 8 December 2026
 
 A follow-up to 4.7.0, from the independent check of that release. Nothing new is sent to a Shelly.

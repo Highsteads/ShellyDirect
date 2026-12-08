@@ -22,6 +22,13 @@
 #              undone as well, with the old day banked by the ordinary
 #              rollover and never the lifetime total shown.
 #
+#              v4.7.2: the undo record also holds the last reading taken
+#              and when (seen_wh, seen_ts), for telling a glitch coming back
+#              from a new counter climbing. Those tests are in
+#              test_energy_glitch_or_new_counter.py. Here the wall clock is
+#              pinned and stands still, so every return is judged on the
+#              shortest time the rule allows (RESET_CLIMB_MIN_S).
+#
 #              Driven through the real _calc_energy, _midnight_reset and
 #              _restart_energy_count, with the clock pinned.
 # Author:      CliveS & Claude Fable 5.2
@@ -54,12 +61,35 @@ def _warnings(lines):
     return [m for lvl, m in lines if lvl == "WARNING"]
 
 
+WALL = 1_800_000_000.0     # where every rig's wall clock starts
+
+
+class Wall:
+    """The plugin's `time` with time() pinned to a settable figure, so the
+    time between two readings is the test's and never the real clock's. The
+    real module is left alone, and everything else is read from it."""
+
+    def __init__(self, monkeypatch, plugin_mod, now=WALL):
+        self.now, self.reads = now, 0
+        monkeypatch.setattr(plugin_mod, "time", self)
+
+    def time(self):
+        self.reads += 1
+        return self.now
+
+    def __getattr__(self, name):
+        import time
+        return getattr(time, name)
+
+
 def rig(plugin_mod, monkeypatch, day=DAY, devices=()):
     """A plugin whose device 1 has used 3 kWh today and 43 kWh this month:
     the day began at 500,000 Wh, the month at 460,000 Wh, and the counter
-    now reads 503,000 Wh."""
+    now reads 503,000 Wh. Its wall clock (p.wall) stands still at WALL."""
     clock = Clock(monkeypatch, plugin_mod, day)
+    wall = Wall(monkeypatch, plugin_mod)
     p = make_plugin(plugin_mod, monkeypatch, devices)
+    p.wall = wall
     p.energy_data["1"] = {"day_baseline_wh": 500_000.0, "day_date": day,
                           "month_baseline_wh": 460_000.0, "month_date": day[:7]}
     assert p._calc_energy(1, 503_000.0) == (3.0, 43.0)
@@ -235,11 +265,13 @@ def test_a_reset_after_midnight_carries_nothing_for_today(plugin_mod, monkeypatc
     # v4.7.1: the undo record is kept here too, with yesterday's baseline
     # under yesterday's date (it used to be kept only for a baseline dated
     # today, so a glitch at this hour could not be undone).
+    # v4.7.2: with the reading it was believed on, and when.
     assert entry["reset_undo"] == {
         "date": "2026-12-09",
         "day_baseline_wh": 500_000.0, "day_date": DAY,
         "month_baseline_wh": 460_000.0, "month_date": MONTH,
-        "day_carry_wh": 0.0, "month_carry_wh": 0.0}
+        "day_carry_wh": 0.0, "month_carry_wh": 0.0,
+        "seen_wh": 4.0, "seen_ts": WALL}
     today, month = p._calc_energy(1, 504.0)
     assert today == pytest.approx(0.5) and month == pytest.approx(43.5)
 
@@ -442,7 +474,8 @@ def test_a_glitch_with_one_low_reading_each_side_of_midnight_is_undone(
         "date": NEXT,
         "day_baseline_wh": 500_000.0, "day_date": DAY,
         "month_baseline_wh": 460_000.0, "month_date": MONTH,
-        "day_carry_wh": 0.0, "month_carry_wh": 0.0}
+        "day_carry_wh": 0.0, "month_carry_wh": 0.0,
+        "seen_wh": 0.0, "seen_ts": WALL}
     figures = p._calc_energy(1, 503_100.0)                   # the real counter again
     after_the_glitch(plugin_mod, p, figures)
     assert p.energy_data["1"]["month_baseline_wh"] == 460_000.0
