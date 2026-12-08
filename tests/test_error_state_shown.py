@@ -16,6 +16,14 @@
 #              real _mark_offline, _mark_online, _poll_failed,
 #              _flag_identity_bad, _identity_cleared, deviceStartComm,
 #              actionControlDevice and the real webhook listener on 127.0.0.1.
+#
+#              v4.7.1: the Suppress Offline Alerts box is on every device
+#              type that can be shown as unreachable (asked of the plugin
+#              type by type, and driven through the real _check_online), the
+#              box read as text agrees for the red, the log line and the
+#              trigger, the count of error-clearing state writes is pinned
+#              per function, and the owner's lock is shown to hold a second
+#              caller until the first has written.
 # Author:      CliveS & Claude Fable 5.2
 # Date:        08-12-2026
 # Version:     1.0
@@ -23,10 +31,12 @@
 from __future__ import annotations
 
 import ast
+import copy
 import http.client
 import re
 import threading
 import types
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -43,6 +53,28 @@ DEVICES_XML = SERVER / "Devices.xml"
 IP    = "192.168.1.21"
 MINE  = "AABBCC000021"
 OTHER = "AABBCC000022"
+
+# Every device type in Devices.xml, and the two that are never shown as
+# unreachable (a BLU button or remote sleeps between presses). The tests at
+# the foot of this file check both lists against the plugin itself.
+EVERY_TYPE = sorted(d.get("id") for d in ET.parse(DEVICES_XML).getroot().iter("Device"))
+NEVER_RED  = ("shellyBluButton", "shellyBluRC4")
+RED_TYPES  = [t for t in EVERY_TYPE if t not in NEVER_RED]
+
+
+class Trigger:
+    def __init__(self, type_id, dev_id="any"):
+        self.pluginTypeId = type_id
+        self.pluginProps = {"deviceId": dev_id}
+
+
+def watch_triggers(plugin_mod, monkeypatch, p, *type_ids):
+    """Give the plugin a trigger of each kind and list the ones that run."""
+    ran = []
+    p.triggers = [Trigger(t) for t in type_ids]
+    monkeypatch.setattr(plugin_mod.indigo.trigger, "execute",
+                        lambda t: ran.append(t.pluginTypeId), raising=False)
+    return ran
 
 
 class ErrDev:
@@ -215,6 +247,37 @@ def test_the_box_saved_as_text_counts(plugin_mod, monkeypatch):
     assert dev.error_writes == []
 
 
+@pytest.mark.parametrize("stored", ["false", "False", "0", "no", "off", ""])
+def test_the_box_stored_as_the_text_false_is_not_ticked(plugin_mod, monkeypatch, stored):
+    """A script can store the text "false". Read bare, any text but "" counts
+    as ticked. The red, the log line and the trigger must agree: all three
+    happen, as for a device with the box unticked."""
+    dev = ErrDev(suppress_offline_alerts=stored)
+    p = make(plugin_mod, monkeypatch, [dev])
+    ran = watch_triggers(plugin_mod, monkeypatch, p, "deviceWentOffline")
+    said = []
+    monkeypatch.setattr(plugin_mod, "log",
+                        lambda msg, level="INFO": said.append((str(level).upper(), str(msg))))
+    p._mark_offline(dev, "timed out")
+    assert dev.errorState == "unreachable" and dev.error_writes == ["unreachable"]
+    assert ran == ["deviceWentOffline"]
+    assert dev.id in p._went_offline, "so Device Came Back Online runs for it later"
+    assert [name for _ts, name, _reason in p._offline_batch] == [dev.name]
+    p._flush_presence(p._offline_batch[0][0] + p.OUTAGE_WINDOW + 1)
+    assert said == [("WARNING", "[Bench Plug] offline - timed out")]
+
+
+@pytest.mark.parametrize("stored", [True, "true", "True", "1", "yes", "on"])
+def test_the_box_ticked_in_any_spelling_silences_all_three(plugin_mod, monkeypatch, stored):
+    dev = ErrDev(suppress_offline_alerts=stored)
+    p = make(plugin_mod, monkeypatch, [dev])
+    ran = watch_triggers(plugin_mod, monkeypatch, p, "deviceWentOffline")
+    p._mark_offline(dev, "timed out")
+    assert dev.states["deviceOnline"] is False
+    assert dev.error_writes == [] and ran == [] and p._offline_batch == []
+    assert dev.id not in p._went_offline
+
+
 def test_ticking_the_box_while_unreachable_clears_it_on_the_next_tick(plugin_mod, monkeypatch):
     """The box is not one of the settings that restart the device, so the
     tick's pass is what takes the red away."""
@@ -356,6 +419,31 @@ def test_an_error_state_that_cannot_be_read_as_text_is_not_written(plugin_mod, m
     assert dev.error_writes == []
 
 
+def test_a_device_with_no_error_state_to_read_is_not_written(plugin_mod, monkeypatch):
+    """The owner reads errorState with a default of False for an object that
+    has none. False is not text, so nothing is known of what is shown and
+    nothing is written. Without that rule the False would pass for "no
+    error shown" and "unreachable" would be written on a guess, by the
+    owner and by the tick's pass alike."""
+    dev = ErrDev(online=False)
+    del dev.errorState
+    assert not hasattr(dev, "errorState")
+    p = make(plugin_mod, monkeypatch, [dev])
+    assert plugin_mod.error_write_needed(p, dev) is None
+    assert plugin_mod.sync_error_state(p, dev) is False
+    plugin_mod.sync_error_states(p)
+    assert dev.error_writes == []
+
+
+@pytest.mark.parametrize("odd", [False, 0, 0.0, [], {}, True, 7])
+def test_an_error_state_that_is_not_text_is_not_written_over(plugin_mod, monkeypatch, odd):
+    dev = ErrDev(online=False)
+    dev.errorState = odd
+    p = make(plugin_mod, monkeypatch, [dev])
+    assert plugin_mod.sync_error_state(p, dev) is False
+    assert dev.error_writes == []
+
+
 def test_no_error_read_as_none_is_no_error(plugin_mod, monkeypatch):
     dev = ErrDev(online=False, error=None)
     p = make(plugin_mod, monkeypatch, [dev])
@@ -460,6 +548,100 @@ def test_a_plugin_that_starts_stopping_while_the_owner_reads_writes_nothing(
                         raising=False)
     assert plugin_mod.sync_error_state(p, dev) is False
     assert dev.error_writes == []
+
+
+# ── the owner's lock: read, decide and write are one step ────────────────────
+
+class _HandingOver(Devices):
+    """indigo.devices as the real one behaves: each read hands out a COPY of
+    the device as it is at that moment, and the copy's error write goes to
+    the server's record. The first read, once the copy is taken, hands
+    control to a second caller and waits until that caller either is held at
+    the owner's lock or has finished. No sleeps: both waits are on events
+    that are always set."""
+
+    def __init__(self, server, second_caller):
+        super().__init__([server])
+        self.server, self.second_caller = server, second_caller
+        self.seen    = []                       # the error each read saw
+        self.handoff = threading.Event()        # the second caller is held, or done
+        self.thread  = None
+
+    def __getitem__(self, dev_id):
+        server = super().__getitem__(dev_id)
+        snap = copy.copy(server)
+        snap.states, snap.pluginProps = dict(server.states), dict(server.pluginProps)
+        snap.setErrorStateOnServer = server.setErrorStateOnServer
+        self.seen.append(snap.errorState)
+        if self.thread is None:
+            def run():
+                try:
+                    self.second_caller()
+                finally:
+                    self.handoff.set()
+            self.thread = threading.Thread(target=run, daemon=True)
+            self.thread.start()
+            assert self.handoff.wait(10), "the second caller neither waited nor finished"
+        return snap
+
+
+class _TellingLock:
+    """A real lock that says when a caller finds it held, before waiting,
+    and knows which thread holds it."""
+
+    def __init__(self, on_wait):
+        self._lock, self._on_wait = threading.Lock(), on_wait
+        self.waited = 0
+        self.holder = None
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self.waited += 1
+            self._on_wait()
+            self._lock.acquire()
+        self.holder = threading.get_ident()
+        return self
+
+    def __exit__(self, *_exc):
+        self.holder = None
+        self._lock.release()
+
+
+def test_two_callers_at_once_make_one_error_write_between_them(plugin_mod, monkeypatch):
+    """The poll thread and the tick both find a device just gone offline.
+    The first reads it (no error shown) and, before it can write, the second
+    arrives. With the owner's lock the second waits, reads the device only
+    after the first has written, sees "unreachable" there and writes nothing.
+    Without the lock the second reads the same stale "no error", both write,
+    and each acts on a view the other has already changed. The write is
+    part of the step: it is made by the thread that holds the lock, not
+    after letting go of it."""
+    server = ErrDev(online=False)
+    p = make(plugin_mod, monkeypatch, [server])
+    second = []
+    store = _HandingOver(
+        server, lambda: second.append(plugin_mod.sync_error_state(p, server.id)))
+    lock = _TellingLock(store.handoff.set)
+    held_at_write = []
+    plain_write = server.setErrorStateOnServer
+
+    def write(text):
+        held_at_write.append(lock.holder == threading.get_ident())
+        plain_write(text)
+    server.setErrorStateOnServer = write
+    assert isinstance(plugin_mod._ERROR_STATE_LOCK, type(threading.Lock()))
+    monkeypatch.setattr(plugin_mod, "_ERROR_STATE_LOCK", lock)
+    monkeypatch.setattr(plugin_mod.indigo, "devices", store, raising=False)
+
+    first = plugin_mod.sync_error_state(p, server.id)
+    store.thread.join(10)
+    assert not store.thread.is_alive()
+
+    assert server.error_writes == ["unreachable"], "one write, not one each"
+    assert first is True and second == [False]
+    assert store.seen == ["", "unreachable"], "the second read came after the first's write"
+    assert lock.waited == 1, "the second caller was held at the lock"
+    assert held_at_write == [True], "written by the thread holding the lock"
 
 
 def test_a_server_that_refuses_the_write_does_not_break_the_caller(plugin_mod, monkeypatch):
@@ -691,11 +873,11 @@ def test_a_webhook_for_a_flagged_device_leaves_wrong_device_showing(
 
 # ── the source: one owner, and every state write classified ──────────────────
 
-def _writes_by_function():
-    """{function name: [line]} for every state write in plugin.py that does
-    NOT pass clearErrorState=False, and the functions that call
-    setErrorStateOnServer."""
-    tree = ast.parse(PLUGIN_PY.read_text(encoding="utf-8"))
+def _writes_by_function(src=None):
+    """{function name: [line]} for every state write in plugin.py (or in the
+    source given) that does NOT pass clearErrorState=False, and the functions
+    that call setErrorStateOnServer."""
+    tree = ast.parse(PLUGIN_PY.read_text(encoding="utf-8") if src is None else src)
     clearing, setters = {}, []
 
     def walk(node, fn):
@@ -718,17 +900,20 @@ def _writes_by_function():
 # State writes left on Indigo's default (they clear the error), each with the
 # reason it is safe. A write added anywhere else must either pass
 # clearErrorState=False or be added here with its reason.
+# Each with HOW MANY such writes it holds: a second one added inside a listed
+# function is a new write to reason about, and it must not ride in on the
+# name already being here.
 LEFT_ON_DEFAULT = {
     # Runs only after the listener has dropped the event of a flagged device
     # and flipped deviceOnline to True (followed by sync_error_state).
-    "_apply_webhook_event",
+    "_apply_webhook_event": 6,
     # Bluetooth buttons and remotes are never given "unreachable", and a
     # gateway flagged as the wrong device has its events dropped first.
-    "_process_blu_event",
+    "_process_blu_event": 2,
     # Written only from an answer that came through the identity gate (or a
     # live link that is not marked wrong), and _mark_online follows.
-    "_apply_relay_status", "_poll_uni", "_poll_cover", "_poll_dimmer",
-    "_poll_i4", "_poll_em", "_poll_rgbw",
+    "_apply_relay_status": 1, "_poll_uni": 1, "_poll_cover": 1, "_poll_dimmer": 1,
+    "_poll_i4": 1, "_poll_em": 1, "_poll_rgbw": 1,
 }
 
 
@@ -739,9 +924,29 @@ def test_only_the_owner_calls_set_error_state():
 
 def test_every_state_write_either_keeps_the_error_or_is_on_the_reasoned_list():
     clearing, _setters = _writes_by_function()
-    assert set(clearing) == LEFT_ON_DEFAULT, (
+    counts = {fn: len(lines) for fn, lines in clearing.items()}
+    assert set(counts) == set(LEFT_ON_DEFAULT), (
         "a state write that clears the error state was added or removed: "
-        f"{sorted(set(clearing) ^ LEFT_ON_DEFAULT)}")
+        f"{sorted(set(counts) ^ set(LEFT_ON_DEFAULT))}")
+    assert counts == LEFT_ON_DEFAULT, (
+        "the number of state writes that clear the error state changed in: "
+        f"{sorted(fn for fn in counts if counts[fn] != LEFT_ON_DEFAULT[fn])} "
+        f"(lines {({fn: clearing[fn] for fn in counts if counts[fn] != LEFT_ON_DEFAULT[fn]})})")
+
+
+def test_the_count_of_clearing_writes_is_taken_per_function():
+    """The scan itself: two writes in one function count as two, a write
+    that keeps the error counts as none, and a nested function is its own."""
+    src = (
+        "def outer(dev):\n"
+        "    dev.updateStateOnServer('a', 1)\n"
+        "    dev.updateStatesOnServer([])\n"
+        "    dev.updateStateOnServer('b', 2, clearErrorState=False)\n"
+        "    def inner():\n"
+        "        dev.updateStateOnServer('c', 3)\n"
+    )
+    clearing, _setters = _writes_by_function(src)
+    assert {fn: len(lines) for fn, lines in clearing.items()} == {"outer": 2, "inner": 1}
 
 
 # ── the dialog says so ───────────────────────────────────────────────────────
@@ -751,3 +956,107 @@ def test_the_suppress_box_says_the_device_is_not_shown_in_red():
     label = re.search(r'<Field id="hlpSuppress".*?<Label>(.*?)</Label>', text, re.S).group(1)
     assert "in red" in label and "offline triggers" in label
     assert label.isascii()
+
+
+# ── the box on every type that can be shown as unreachable (v4.7.1) ──────────
+
+def _dialogs():
+    root = ET.parse(DEVICES_XML).getroot()
+    return {d.get("id"): d.find("ConfigUI") for d in root.iter("Device")}
+
+
+def test_the_types_never_shown_red_are_the_bluetooth_buttons_and_remotes(plugin_mod):
+    assert set(NEVER_RED) == set(plugin_mod.BLU_TYPES)
+    assert set(NEVER_RED) < set(EVERY_TYPE) and len(RED_TYPES) == 11
+
+
+def test_every_type_that_can_show_unreachable_has_the_box_and_no_other_has(
+        plugin_mod, monkeypatch):
+    """Asked of the plugin itself, type by type: would an offline device of
+    this type be given "unreachable"? If so its dialog must offer the box
+    that switches the red off, so a new device type cannot ship without it.
+    A type that is never shown red must not offer a box that does nothing."""
+    dialogs = _dialogs()
+    assert sorted(dialogs) == EVERY_TYPE and len(dialogs) >= 13
+    goes_red = []
+    for type_id, ui in dialogs.items():
+        dev = ErrDev(type_id=type_id, online=False)
+        p = make(plugin_mod, monkeypatch, [dev])
+        fields = list(ui.findall("Field"))
+        ids    = [f.get("id") for f in fields]
+        if plugin_mod.error_text_wanted(p, dev) != "unreachable":
+            assert "suppress_offline_alerts" not in ids, type_id
+            assert "hlpSuppress" not in ids, type_id
+            continue
+        goes_red.append(type_id)
+        assert ids.count("suppress_offline_alerts") == 1, f"{type_id} has no Suppress box"
+        at  = ids.index("suppress_offline_alerts")
+        box = fields[at]
+        assert box.get("type") == "checkbox" and box.get("defaultValue") == "false", type_id
+        assert box.findtext("Label") == "Suppress Offline Alerts:", type_id
+        assert fields[at - 1].get("type") == "separator", f"{type_id}: no line above the box"
+        note = fields[at + 1]
+        assert note.get("id") == "hlpSuppress" and note.get("type") == "label", type_id
+        text = note.findtext("Label")
+        assert text.startswith("Do not log warnings, fire offline triggers or show this "
+                               "device in red when it goes offline. Useful for "), type_id
+        assert text.isascii() and text.endswith("."), type_id
+    assert sorted(goes_red) == RED_TYPES
+
+
+@pytest.mark.parametrize("type_id", RED_TYPES)
+def test_the_box_keeps_a_device_of_every_type_out_of_the_red(plugin_mod, monkeypatch, type_id):
+    """Through the tick's own judge of silence (_check_online), which every
+    type but the BLU buttons and remotes goes through. Two devices of the
+    type fall silent. The one with the box ticked goes offline with no red,
+    no trigger and no log line. The one made before the box existed has no
+    such setting at all, and behaves exactly as it did: red, trigger, line."""
+    quiet = ErrDev(1, "Cut Off On Purpose", type_id=type_id, suppress_offline_alerts=True)
+    plain = ErrDev(2, "Made Before The Box", type_id=type_id)
+    p = make(plugin_mod, monkeypatch, [quiet, plain])
+    ran = watch_triggers(plugin_mod, monkeypatch, p, "deviceWentOffline")
+    p.stale_minutes, p.pluginPrefs = 10, {}
+    now = 1_000_000.0
+    p.last_seen = {quiet.id: now - 100 * 3600, plain.id: now - 100 * 3600}
+    p._check_online(quiet, now)
+    assert quiet.states["deviceOnline"] is False
+    assert quiet.errorState == "" and quiet.error_writes == []
+    assert ran == [] and p._offline_batch == []
+    p._check_online(plain, now)
+    assert plain.states["deviceOnline"] is False
+    assert plain.errorState == "unreachable" and plain.error_writes == ["unreachable"]
+    assert ran == ["deviceWentOffline"]
+    assert [name for _ts, name, _reason in p._offline_batch] == ["Made Before The Box"]
+    plugin_mod.sync_error_states(p)
+    assert quiet.error_writes == [] and plain.error_writes == ["unreachable"]
+    assert "suppress_offline_alerts" not in plain.pluginProps, "nothing writes the setting in"
+    assert quiet.prop_writes == [] and plain.prop_writes == []
+
+
+@pytest.mark.parametrize("type_id", RED_TYPES)
+def test_unticking_the_box_shows_a_device_of_every_type_within_one_tick(
+        plugin_mod, monkeypatch, type_id):
+    dev = ErrDev(type_id=type_id, online=False, suppress_offline_alerts=True)
+    p = make(plugin_mod, monkeypatch, [dev])
+    plugin_mod.sync_error_states(p)
+    assert dev.error_writes == []
+    dev.pluginProps["suppress_offline_alerts"] = False
+    plugin_mod.sync_error_states(p)
+    assert dev.error_writes == ["unreachable"]
+    dev.pluginProps["suppress_offline_alerts"] = True
+    plugin_mod.sync_error_states(p)
+    assert dev.error_writes == ["unreachable", None] and dev.errorState == ""
+
+
+@pytest.mark.parametrize("type_id", RED_TYPES)
+@pytest.mark.parametrize("saved", [False, True])
+def test_saving_a_dialog_that_now_has_the_box_does_not_restart_the_device(
+        plugin_mod, monkeypatch, type_id, saved):
+    """The first save of an existing device's dialog adds the setting to its
+    stored settings. That is not a change the plugin restarts a device for,
+    ticked or not, so nothing is re-sent to the Shelly because of it."""
+    before = ErrDev(type_id=type_id)
+    after  = ErrDev(type_id=type_id, suppress_offline_alerts=saved)
+    p = make(plugin_mod, monkeypatch, [after])
+    assert "suppress_offline_alerts" not in before.pluginProps
+    assert p.didDeviceCommPropertyChange(before, after) is False

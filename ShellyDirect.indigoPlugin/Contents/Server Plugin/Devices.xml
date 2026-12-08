@@ -294,6 +294,13 @@
 			<Field id="detail_note" type="label" fontSize="small">
 				<Label>Reads the device's own wifi signal, the AP it is associated with, its uptime and its cloud/MQTT links. Separate from the poll above because none of it changes second by second.</Label>
 			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a device that is switched off at the wall or at its isolator on purpose.</Label>
+			</Field>
 			<Field id="sepFw" type="separator"/>
 			<Field id="hold_firmware" type="checkbox" defaultValue="false">
 				<Label>Hold Firmware:</Label>
@@ -407,6 +414,13 @@
 			</Field>
 			<Field id="detail_note" type="label" fontSize="small">
 				<Label>Reads the device's own wifi signal, the AP it is associated with, its uptime and its cloud/MQTT links. Separate from the poll above because none of it changes second by second.</Label>
+			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a device that is switched off at the wall or at its isolator on purpose.</Label>
 			</Field>
 			<Field id="sepFw" type="separator"/>
 			<Field id="hold_firmware" type="checkbox" defaultValue="false">
@@ -537,6 +551,13 @@
 			<Field id="detail_note" type="label" fontSize="small">
 				<Label>Reads the device's own wifi signal, the AP it is associated with, its uptime and its cloud/MQTT links. Separate from the poll above because none of it changes second by second.</Label>
 			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a device that is switched off at the wall or at its isolator on purpose.</Label>
+			</Field>
 			<Field id="sepFw" type="separator"/>
 			<Field id="hold_firmware" type="checkbox" defaultValue="false">
 				<Label>Hold Firmware:</Label>
@@ -611,6 +632,13 @@
 			</Field>
 			<Field id="hlpMirror" type="label" fontSize="mini" alignWithControl="true">
 				<Label>Write temperature and humidity to Indigo variables in the ShellyDirect folder.</Label>
+			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a sensor that is put away or left without its battery on purpose.</Label>
 			</Field>
 		</ConfigUI>
 		<States>
@@ -695,6 +723,13 @@
 			<Field id="detail_note" type="label" fontSize="small">
 				<Label>Reads the device's own wifi signal, the AP it is associated with, its uptime and its cloud/MQTT links. Separate from the poll above because none of it changes second by second.</Label>
 			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a device that is switched off at the wall or at its isolator on purpose.</Label>
+			</Field>
 			<Field id="sepFw" type="separator"/>
 			<Field id="hold_firmware" type="checkbox" defaultValue="false">
 				<Label>Hold Firmware:</Label>
@@ -766,6 +801,13 @@
 			<Field id="mirror_to_variable" type="checkbox" defaultValue="false">
 				<Label>Mirror States to Variables:</Label>
 			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a sensor that is put away or left without its battery on purpose.</Label>
+			</Field>
 		</ConfigUI>
 		<States>
 			<State id="batteryPct">
@@ -812,6 +854,13 @@
 			<Field id="sep1" type="separator"/>
 			<Field id="mirror_to_variable" type="checkbox" defaultValue="false">
 				<Label>Mirror States to Variables:</Label>
+			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a sensor that is put away or left without its battery on purpose.</Label>
 			</Field>
 		</ConfigUI>
 		<States>
@@ -903,6 +952,13 @@
 			</Field>
 			<Field id="detail_note" type="label" fontSize="small">
 				<Label>Reads the device's own wifi signal, the AP it is associated with, its uptime and its cloud/MQTT links. Separate from the poll above because none of it changes second by second.</Label>
+			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a device that is switched off at the wall or at its isolator on purpose.</Label>
 			</Field>
 			<Field id="sepFw" type="separator"/>
 			<Field id="hold_firmware" type="checkbox" defaultValue="false">
@@ -1160,6 +1216,13 @@
 			<Field id="detail_note" type="label" fontSize="small">
 				<Label>Reads the device's own wifi signal, the AP it is associated with, its uptime and its cloud/MQTT links. Separate from the poll above because none of it changes second by second.</Label>
 			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a device that is switched off at the wall or at its isolator on purpose.</Label>
+			</Field>
 			<Field id="sepFw" type="separator"/>
 			<Field id="hold_firmware" type="checkbox" defaultValue="false">
 				<Label>Hold Firmware:</Label>
@@ -1266,6 +1329,13 @@
 			</Field>
 			<Field id="hlpPoll" type="label" fontSize="mini" alignWithControl="true">
 				<Label>A change also arrives straight away through a webhook on the gateway; the check is the backstop.</Label>
+			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a sensor that is put away or left without its battery on purpose.</Label>
 			</Field>
 		</ConfigUI>
 		<States>

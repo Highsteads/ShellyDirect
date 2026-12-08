@@ -13,7 +13,7 @@ The Shelly has missed three checks in a row, or nothing has been heard from it f
 
 - Check it has power, and that the Shelly app can see it.
 - Choose **Plugins → Shelly Direct → Show mDNS Discovered Shellys**. If the list says the device's stored address is out of date, the plugin moves the device to the new address by itself. **Discover Shelly Devices** does it at once.
-- If the plug is switched off at the wall on purpose between uses, tick **Suppress Offline Alerts** in its settings, so it goes offline quietly and is not shown in red.
+- If the plug is switched off at the wall on purpose between uses, tick **Suppress Offline Alerts** in its settings, so it goes offline quietly and is not shown in red. The same box is in the settings of a blind, dimmer, RGBW, energy meter, Uni, i4 and every battery sensor.
 
 When it answers again, the red goes and **Device Online** goes back to true by itself.
 
@@ -97,7 +97,7 @@ The sensor was asleep when the plugin tried to set it up. Press the sensor's but
 ## Energy Today looks wrong
 
 - After a power cut, the plugin waits for a second reading before it believes a Shelly's total has gone back to zero, so the figure holds still for one check.
-- If the log says an earlier counter reset was a glitch and the baselines are restored, the plugin has already put it right.
+- If the log says an earlier counter reset was a glitch and the baselines are restored, the plugin has already put it right. This works when the low readings fell either side of midnight too.
 - If the log says the Shelly's energy counter has started again, the Shelly's own total went back to zero and stayed there. Energy Today and Energy This Month carry on from the figures the line gives. Built, not yet proven on a real counter reset.
 - A plug that was away over midnight starts its new day when it next answers.
 - If the Event Log says the energy file could not be read, the figures count afresh from that start, and the old file is kept beside the new one, so nothing is thrown away.

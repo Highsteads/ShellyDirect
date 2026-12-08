@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0)
-# Date:        08-12-2026 10:47
-# Version:     4.7.0
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1)
+# Date:        08-12-2026 11:55
+# Version:     4.7.1
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -384,6 +384,13 @@ ENERGY_FIRST_AGREE_WH = 1000.0   # a second reading this close above a first-eve
                                  # really started at 0: 1 kWh is 20 minutes of a
                                  # 3 kW load). Further above, the 0 was a phantom
                                  # and the lifetime total becomes the baseline.
+RESET_UNDO_EXTRA_DAYS = 1   # v4.7.1: the undo record of a believed counter reset
+                            # lives through the day the reset was believed and this
+                            # many days after it. One, so a glitch that straddles
+                            # midnight (believed at 23:59, the true total back at
+                            # 00:01) is still undone. No more, so a real reset is
+                            # never undone by the new counter climbing past the old
+                            # baseline days later.
 ENERGY_SAVE_MIN_SECS = 300   # energy_data.json is saved at most this often when
                              # a baseline changes during the day, as well as at
                              # midnight and shutdown, so a crash loses minutes of
@@ -9636,7 +9643,10 @@ class Plugin(indigo.PluginBase):
             # just written (sync_error_state reads the device afresh).
             dev.updateStateOnServer("deviceOnline", False, clearErrorState=False)
             sync_error_state(self, dev)
-            if not dev.pluginProps.get("suppress_offline_alerts", False):
+            # as_bool, as error_text_wanted reads it: a script can store the
+            # text "false", which read bare counts as ticked, and the device
+            # then showed red with no log line and no trigger.
+            if not as_bool(dev.pluginProps.get("suppress_offline_alerts"), False):
                 # v3.20.0: the trigger fires now; the log line waits a few
                 # minutes so that several devices dropping together are
                 # reported as one line about the network (_flush_presence).
@@ -10033,9 +10043,22 @@ class Plugin(indigo.PluginBase):
             # starts again from zero and cannot climb back to the old lifetime
             # total within the day; a glitch does exactly that on the next good
             # reading. When it does, put the old baselines back.
+            # v4.7.1 - the record is kept at EVERY believed reset, and lives
+            # through the day it was believed and the day after
+            # (RESET_UNDO_EXTRA_DAYS), so a glitch either side of midnight is
+            # undone too. It holds the entry as it stood before the "reset":
+            # both baselines, the dates they belong to, and the carries. All
+            # of that goes back, the dates included. When the day (or the
+            # month) has turned since the old baseline's date, the ordinary
+            # rollover further down then does what it does for any device
+            # that missed midnight: it banks the old day's row, starts today
+            # from this reading and starts a new month's baseline if the
+            # month turned. Putting the old day baseline back under today's
+            # date would show yesterday's use as today's.
             undo = entry.get("reset_undo")
             if undo:
-                if undo.get("date") != today_str:
+                undo_age = _days_between(undo.get("date"), today_str)
+                if undo_age is None or not 0 <= undo_age <= RESET_UNDO_EXTRA_DAYS:
                     entry.pop("reset_undo", None)
                 elif total_wh >= undo.get("day_baseline_wh", float("inf")):
                     entry["day_baseline_wh"]   = undo["day_baseline_wh"]
@@ -10049,6 +10072,26 @@ class Plugin(indigo.PluginBase):
                     for carry_key in ENERGY_CARRY_KEYS:
                         set_energy_carry(entry, carry_key,
                                          energy_carry_wh(undo, carry_key))
+                    # v4.7.1: and the dates the old baselines belong to. A
+                    # record written by 4.7.0 holds none: it was only kept
+                    # when the old baseline was dated the day of the reset.
+                    old_day   = str(undo.get("day_date", undo.get("date")) or "")
+                    old_month = str(undo.get("month_date", old_day[:7]) or "")
+                    entry["day_date"]   = old_day
+                    entry["month_date"] = old_month
+                    # A history row banked since the "reset" (midnight came
+                    # between it and now) was worked out from the reset's
+                    # baseline: the lifetime total, or the day cut short.
+                    # The old day was still open when the reset was
+                    # believed, so every row dated that day or later goes,
+                    # and the rollover below banks the old day afresh.
+                    rows = entry.get("history")
+                    if isinstance(rows, list) and _days_between(old_day, today_str) is not None:
+                        kept = [row for row in rows
+                                if not (isinstance(row, dict)
+                                        and str(row.get("date") or "") >= old_day)]
+                        if len(kept) != len(rows):
+                            entry["history"] = kept
                     entry.pop("reset_undo", None)
                     self._energy_dirty = True
                     log(f"[dev {dev_id}] cumulative energy is back to {total_wh:.1f} Wh — "
@@ -10121,18 +10164,23 @@ class Plugin(indigo.PluginBase):
                 month_carry = (energy_carry_wh(entry, "last_month_kwh") * 1000.0
                                if month_ok else 0.0)
                 entry.pop("pending_reset_wh", None)
-                if entry.get("day_date") == today_str:
-                    # What to put back should the "reset" turn out a glitch:
-                    # the baselines, and the carries as they are now, before
-                    # this reset (0 unless a real reset came earlier today).
-                    entry["reset_undo"] = {
-                        "date":              today_str,
-                        "day_baseline_wh":   entry.get("day_baseline_wh", total_wh),
-                        "month_baseline_wh": entry.get("month_baseline_wh",
-                                                       entry.get("day_baseline_wh", total_wh)),
-                        "day_carry_wh":      energy_carry_wh(entry, "day_carry_wh"),
-                        "month_carry_wh":    energy_carry_wh(entry, "month_carry_wh"),
-                    }
+                # What to put back should the "reset" turn out a glitch: the
+                # baselines, the dates they belong to, and the carries as
+                # they are now, before this reset (0 unless a real reset
+                # came earlier). v4.7.1: kept whatever the old baseline's
+                # date. The first low reading can come before midnight and
+                # the second after it, and with no record the true total
+                # coming back was shown whole as today's energy.
+                entry["reset_undo"] = {
+                    "date":              today_str,
+                    "day_baseline_wh":   entry.get("day_baseline_wh", total_wh),
+                    "day_date":          day_date_s,
+                    "month_baseline_wh": entry.get("month_baseline_wh",
+                                                   entry.get("day_baseline_wh", total_wh)),
+                    "month_date":        str(entry.get("month_date") or ""),
+                    "day_carry_wh":      energy_carry_wh(entry, "day_carry_wh"),
+                    "month_carry_wh":    energy_carry_wh(entry, "month_carry_wh"),
+                }
                 entry["day_baseline_wh"]   = total_wh
                 entry["day_date"]          = today_str
                 entry["month_baseline_wh"] = total_wh

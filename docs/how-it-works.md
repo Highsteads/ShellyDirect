@@ -101,7 +101,7 @@ A check that fails for a reason other than the network, such as an error answer 
 
 If a Shelly with a live connection disappears, a plug pulled out of the wall say, the connection notices within 40 seconds and the plugin checks the Shelly on its next round, at most ten seconds later. After three missed checks, about 30 seconds apart, **Device Online** turns false. So in the worst case a reading can be about two and a half minutes old before the device shows as offline. The readings themselves are kept, not cleared, so anything that acts on them should check **Device Online** (`deviceOnline`) as well.
 
-Tick **Suppress Offline Alerts** on a plug that is switched off at the wall between uses, such as one on a washing machine, and it goes offline without a log line or a trigger, and is not shown in red. **Device Online** still turns false. If the plug is already red when you tick the box, the red goes within about ten seconds.
+Tick **Suppress Offline Alerts** on a plug that is switched off at the wall between uses, such as one on a washing machine, and it goes offline without a log line or a trigger, and is not shown in red. **Device Online** still turns false. If the plug is already red when you tick the box, the red goes within about ten seconds. Every kind of device has the box except BLU buttons and remotes, which are never marked offline.
 
 ## A reading that is not in the reply
 

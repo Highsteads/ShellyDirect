@@ -7,6 +7,16 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.7.1 — 8 December 2026
+
+A follow-up to 4.7.0, from the independent check of that release. Nothing new is sent to a Shelly.
+
+**Suppress Offline Alerts is now on every kind of device** except BLU buttons and remotes, which are never shown as unreachable anyway. In 4.7.0 only relays and plugs had the box, so a blind or a light on an isolator, or a battery sensor that had been put away, could not be kept out of the red. A device made before its kind had the box behaves as if the box were unticked until you open its settings and tick it.
+
+**A counter glitch either side of midnight is now undone.** If a Shelly's energy total read low just before midnight and again just after, the plugin took it as a real reset and kept no note of how things stood before, so when the true total came back the whole of it could be shown as today's energy. The plugin now keeps that note for the day of the reset and the day after. When the old total comes back it puts the starting totals back, takes away what it had carried over, puts the day before into the history with its own figure and starts Energy Today from the reading that came back. After the day following the reset it stops looking, so a new counter is never mistaken for the old one coming back.
+
+A device whose Suppress Offline Alerts setting had been stored as text by a script is now read the same way everywhere, where it could show red with no line in the log.
+
 ## 4.7.0 — 8 December 2026
 
 A feature release with two changes to what you see. Nothing new is sent to a Shelly.

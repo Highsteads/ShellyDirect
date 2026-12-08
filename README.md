@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.7.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.7.1 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -56,6 +56,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.7.1** — **Suppress Offline Alerts** is now on every kind of device except BLU buttons and remotes, so a blind on an isolator or a battery sensor that has been put away can be kept out of the red. A counter glitch either side of midnight is now undone, where the true total coming back could be shown whole as today's energy.
 
 **v4.7.0** — A Shelly that has stopped answering is now shown in red in Indigo's device list with the word `unreachable`, and one whose address is answered by a different Shelly shows `wrong device`. Tick **Suppress Offline Alerts** for a plug you switch off at the wall. Energy Today and Energy This Month now carry on when a Shelly's own counter restarts, where they used to go back to 0.
 
