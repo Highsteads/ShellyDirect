@@ -340,7 +340,16 @@ def _calc_host():
     return types.SimpleNamespace(energy_data={}, _energy_lock=threading.RLock())
 
 
-def test_a_reset_is_undone_when_the_counter_comes_back(plugin_mod, monkeypatch):
+@pytest.fixture
+def still_clock(plugin_mod, monkeypatch):
+    """The plugin's wall clock, standing still. From 4.7.2 a reading that
+    comes back after a believed reset is judged by the time since the
+    reading before, so these tests must not run on the real clock."""
+    from test_energy_carries_after_reset import Wall
+    return Wall(monkeypatch, plugin_mod)
+
+
+def test_a_reset_is_undone_when_the_counter_comes_back(plugin_mod, monkeypatch, still_clock):
     monkeypatch.setattr(plugin_mod, "log", lambda *a, **k: None)
     host = _calc_host()
     calc = plugin_mod.Plugin._calc_energy
@@ -350,9 +359,10 @@ def test_a_reset_is_undone_when_the_counter_comes_back(plugin_mod, monkeypatch):
     calc(host, 7, 0.0)                           # second strike: committed
     today, _month = calc(host, 7, 80600.0)       # the real counter again
     assert abs(today - 0.6) < 1e-9, "baseline restored, not 80.6 kWh 'today'"
+    assert still_clock.reads, "the return was judged on the pinned clock"
 
 
-def test_a_genuine_reset_stays_reset(plugin_mod, monkeypatch):
+def test_a_genuine_reset_stays_reset(plugin_mod, monkeypatch, still_clock):
     monkeypatch.setattr(plugin_mod, "log", lambda *a, **k: None)
     host = _calc_host()
     calc = plugin_mod.Plugin._calc_energy

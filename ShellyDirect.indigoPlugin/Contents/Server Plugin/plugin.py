@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2)
-# Date:        08-12-2026 12:54
-# Version:     4.7.2
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
+# Date:        08-12-2026 13:32
+# Version:     4.7.3
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -294,14 +294,20 @@ def set_energy_carry(entry, key, wh):
 def stored_energy_number(value):
     """A number read back from the energy file (a baseline, a reading, a
     time), as a float. None for anything that is not a finite number at or
-    above zero: text, null, a bool, a list, NaN or infinity, or a negative,
-    from a damaged or hand-edited file. The carries' own test, without
+    above zero: text, null, a bool, a list, NaN or infinity, a negative, or
+    an integer too long for a float, from a damaged or hand-edited file. The carries' own test, without
     turning the unreadable into 0."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if not math.isfinite(value) or value < 0:
+    try:
+        if not math.isfinite(value) or value < 0:
+            return None
+        return float(value)
+    except OverflowError:
+        # v4.7.3: an integer too long for a float (309 digits or more, typed
+        # into the file by hand). math.isfinite raises on it, and that stopped
+        # the whole poll for the device, on/off and power included.
         return None
-    return float(value)
 
 
 def reset_step_is_a_climb(undo, total_wh, max_w, now):

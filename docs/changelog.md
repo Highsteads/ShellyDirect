@@ -7,6 +7,16 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.7.3 — 8 December 2026
+
+The last small items from the independent check of 4.7.2. Nothing new is sent to a Shelly.
+
+An energy file that had been edited by hand and held an integer of more than 300 digits where the plugin keeps its note of a counter reset stopped every reading for that device, on and off and power included, and the device then read as offline. The plugin now treats such a figure as no figure.
+
+The [Energy tracking](energy.md) page says more exactly when a glitch can still be taken for a new counter with readings arriving as normal. It is when the low readings were within about a third of a kWh of the total that came back, or about 10 kWh for an energy meter.
+
+More tests, and two older tests no longer depend on the Mac's clock.
+
 ## 4.7.2 — 8 December 2026
 
 A second follow-up to 4.7.0, from the independent check of 4.7.1. Nothing new is sent to a Shelly.

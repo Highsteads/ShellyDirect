@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.7.2 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.7.3 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -56,6 +56,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.7.3** — A hand-edited energy file holding an absurdly long number could stop every reading for one device, which now cannot happen. The Energy tracking page says more exactly when a glitch can still be taken for a new counter.
 
 **v4.7.2** — After a real counter reset, a new counter that climbed past the old figure within two days could be taken for a glitch coming back, which left Energy Today and Energy This Month too low. The plugin now tells a glitch from a new counter by how fast the total got there.
 

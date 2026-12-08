@@ -658,3 +658,73 @@ def test_each_poll_judges_the_step_by_what_its_kind_of_device_can_draw(
     assert "reset_undo" not in entry
     assert (entry["day_baseline_wh"] == 2000.0) is glitch
     assert (len(_glitch_lines(lines)) == 1) is glitch
+
+
+# -- a low reading close under the old total (audit of 4.7.2, N1) -------------
+#
+# The step is measured up from the last low reading, not from nought. A
+# glitch whose low readings sit within the allowance of the total that
+# comes back (333 Wh for a plug on two minutes) is taken for a climb, on a
+# counter of any size, and the guide says so. One reading cannot tell that
+# from a counter that really stepped back a little and carried on, where
+# taking it for a climb is the right answer.
+
+@pytest.mark.parametrize("low, glitch, today, month", [
+    (1900.0, False, 0.5, 2.0),      # back up 300 Wh: could have been drawn, a climb
+    (1850.0, True,  0.2, 1.7),      # back up 350 Wh: more than a plug draws, undone
+])
+def test_low_readings_just_under_the_old_total_are_a_climb_inside_the_allowance(
+        plugin_mod, monkeypatch, lines, low, glitch, today, month):
+    r = young(plugin_mod, monkeypatch)
+    play(r, [("poll", low), ("poll", low)], gap=30.0)
+    got = play(r, [("poll", 2200.0)], gap=30.0)[0]
+    assert got[0] == pytest.approx(today) and got[1] == pytest.approx(month)
+    entry = r.p.energy_data["1"]
+    assert "reset_undo" not in entry
+    assert entry["day_baseline_wh"] == (2000.0 if glitch else low)
+    assert len(_glitch_lines(lines)) == (1 if glitch else 0)
+
+
+def test_a_counter_that_really_stepped_back_a_little_carries_on_from_there(
+        plugin_mod, monkeypatch, lines):
+    """The mirror image of the case above, and the reason the rule is left
+    as it is: the counter drops 300 Wh for good and climbs on. Nothing is
+    undone, and the figures are what was reached plus what is drawn since."""
+    r = young(plugin_mod, monkeypatch)
+    play(r, [("poll", 1900.0), ("poll", 1900.0)], gap=30.0)
+    figures = play(r, [("poll", 1950.0), ("poll", 2100.0), ("poll", 2300.0)], gap=600.0)
+    assert [f[0] for f in figures] == pytest.approx([0.25, 0.4, 0.6])
+    assert [f[1] for f in figures] == pytest.approx([1.75, 1.9, 2.1])
+    entry = r.p.energy_data["1"]
+    assert "reset_undo" not in entry and entry["day_baseline_wh"] == 1900.0
+    assert _glitch_lines(lines) == []
+
+
+# -- a number too long for a float (audit of 4.7.2, N2) -----------------------
+
+HUGE = 10 ** 400        # math.isfinite raises OverflowError on it
+
+
+def test_an_integer_too_long_for_a_float_is_not_a_number(plugin_mod):
+    assert plugin_mod.stored_energy_number(HUGE) is None
+    assert plugin_mod.stored_energy_number(-HUGE) is None
+    assert plugin_mod.stored_energy_number(10 ** 300) == 1e300
+
+
+@pytest.mark.parametrize("key, today, month, day_base, glitches", [
+    ("day_baseline_wh",   2.45, 3.95, 0.0,    0),    # the record is dropped
+    ("month_baseline_wh", 0.25, 0.25, 2000.0, 1),    # falls back to the day's
+    ("seen_wh",           0.25, 1.75, 2000.0, 1),    # the whole reading is the step
+    ("seen_ts",           0.25, 1.75, 2000.0, 1),    # judged on two minutes
+])
+def test_an_integer_too_long_for_a_float_in_the_record_raises_nothing(
+        plugin_mod, monkeypatch, lines, key, today, month, day_base, glitches):
+    """Typed into the energy file by hand. It raised in the guard, and the
+    poll that carried the reading then wrote nothing at all for the device."""
+    r = believed(plugin_mod, monkeypatch)
+    undo_of(r)[key] = HUGE
+    got = play(r, [("poll", 2250.0)], gap=60.0)[0]
+    assert got[0] == pytest.approx(today) and got[1] == pytest.approx(month)
+    entry = r.p.energy_data["1"]
+    assert "reset_undo" not in entry and entry["day_baseline_wh"] == day_base
+    assert len(_glitch_lines(lines)) == glitches
