@@ -4,8 +4,8 @@
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
 # Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1, 4.7.4, 4.7.5); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
-# Date:        09-12-2026 15:17
-# Version:     4.7.5
+# Date:        09-12-2026
+# Version:     4.7.6
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -9876,9 +9876,16 @@ class Plugin(indigo.PluginBase):
                     data = json.load(f)
                 if not isinstance(data, dict):
                     raise ValueError(f"it holds a {type(data).__name__}, not a table of devices")
+                # v4.7.6: every entry is a table. One that is not (null, a
+                # number, a list, text) would stop that device's readings, the
+                # midnight reset and the export, so it starts again empty.
+                for key, entry in data.items():
+                    if not isinstance(entry, dict):
+                        data[key] = {}
+                        self._energy_dirty = True
                 self.energy_data = data
                 meta = self.energy_data.get("__meta__", {})
-                if isinstance(meta, dict) and meta.get("last_date"):
+                if meta.get("last_date"):
                     self.last_date = meta["last_date"]
                 self.logger.debug(f"Energy data loaded ({len(self.energy_data)} device(s))")
         except OSError as exc:

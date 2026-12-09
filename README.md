@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.7.5 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.7.6 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -56,6 +56,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.7.6** — An energy file holding something other than a set of figures for a device (empty, a number or text) could stop that device's readings, the midnight reset and the history export. It now counts as an empty record.
 
 **v4.7.5** — Such a number in a device's own starting totals or last reading in the energy file could still stop that device's readings. Anything unreadable there now counts as not there.
 

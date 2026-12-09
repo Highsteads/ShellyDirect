@@ -763,7 +763,7 @@ def test_an_unreadable_number_in_the_entry_counts_as_absent(
 
 
 @pytest.mark.parametrize("key", ["last_today_kwh", "last_month_kwh"])
-def test_a_held_low_reading_shows_nothing_for_an_unreadable_last_figure(
+def test_a_held_low_reading_shows_zero_for_an_unreadable_last_figure(
         plugin_mod, monkeypatch, lines, key):
     r = young(plugin_mod, monkeypatch)
     r.p.energy_data["1"][key] = HUGE

@@ -7,6 +7,10 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.7.6 — 9 December 2026
+
+A hand-edited energy file could hold, in place of a device's record, an empty value, a number, a list or text. That stopped the device's readings, and could stop the midnight reset and the history export for every device. The plugin now reads such a record as empty when it starts, so that device's figures count afresh. Nothing new is sent to a Shelly.
+
 ## 4.7.5 — 9 December 2026
 
 The rest of what 4.7.3 left. Nothing new is sent to a Shelly.

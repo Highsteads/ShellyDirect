@@ -800,3 +800,42 @@ def test_a_first_strike_does_not_trust_a_month_far_ahead(plugin_mod, monkeypatch
                           "month_baseline_wh": 90_000.0, "month_date": "2027-03",
                           "last_today_kwh": 0.4, "last_month_kwh": 10.4}
     assert p._calc_energy(9, 0.0) == (0.4, None)
+
+
+# -- an entry that is not a table (v4.7.6) ------------------------------------
+
+@pytest.mark.parametrize("bad", [None, 5, 1.5, True, [], [1], "text", ""])
+def test_an_entry_that_is_not_a_table_loads_as_an_empty_one(
+        plugin_mod, monkeypatch, lines, tmp_path, bad):
+    path = tmp_path / "energy_data.json"
+    path.write_text(json.dumps({"1": bad, "2": {"day_baseline_wh": 5.0},
+                                "__meta__": {"last_date": "2026-01-02"}}),
+                    encoding="utf-8")
+    p = make_plugin(plugin_mod, monkeypatch, [_Dev(dev_id=1)], total=100.0, path=path)
+    p._load_energy_data()
+    assert p.energy_data["1"] == {}
+    assert p.energy_data["2"] == {"day_baseline_wh": 5.0}
+    assert p.last_date == "2026-01-02"
+    assert p._energy_dirty
+    assert tuple(p._calc_energy(1, 100.0)) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize("bad", [None, 5, [1], "text"])
+def test_the_midnight_reset_and_a_meta_that_is_not_a_table(
+        plugin_mod, monkeypatch, lines, tmp_path, bad):
+    path = tmp_path / "energy_data.json"
+    path.write_text(json.dumps({"1": bad, "__meta__": bad}), encoding="utf-8")
+    p = make_plugin(plugin_mod, monkeypatch, [_Dev(dev_id=1)], total=100.0, path=path)
+    p._load_energy_data()
+    assert p.last_date == ""
+    p._midnight_reset("2026-12-09")
+    p.energy_data.setdefault("__meta__", {})["last_date"] = "2026-12-09"
+    assert p.energy_data["1"]["day_baseline_wh"] == 100.0
+
+
+def test_a_good_file_is_not_marked_unsaved_on_load(plugin_mod, monkeypatch, tmp_path):
+    path = tmp_path / "energy_data.json"
+    path.write_text(json.dumps({"1": {}, "__meta__": {}}), encoding="utf-8")
+    p = make_plugin(plugin_mod, monkeypatch, path=path)
+    p._load_energy_data()
+    assert not p._energy_dirty
