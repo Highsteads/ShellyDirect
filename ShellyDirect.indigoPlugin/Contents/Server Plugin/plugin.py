@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1, 4.7.4); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1, 4.7.4, 4.7.5); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
 # Date:        09-12-2026 15:17
-# Version:     4.7.4
+# Version:     4.7.5
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -313,6 +313,24 @@ def stored_energy_number(value):
         # into the file by hand). math.isfinite raises on it, and that stopped
         # the whole poll for the device, on/off and power included.
         return None
+
+
+# The numbers an energy entry is worked out from. pending_reset_wh is only
+# tested for being there, provisional_wh is read through stored_energy_number
+# where it is used, and the carries go through energy_carry_wh.
+ENERGY_NUMBER_KEYS = ("day_baseline_wh", "month_baseline_wh", "last_total_wh",
+                      "last_today_kwh", "last_month_kwh")
+
+
+def drop_unreadable_energy_numbers(entry):
+    """Take out of an energy entry each number that stored_energy_number
+    cannot read (v4.7.5), so that it is then treated as one that was never
+    there. True when anything was taken out."""
+    bad = [key for key in ENERGY_NUMBER_KEYS
+           if key in entry and stored_energy_number(entry[key]) is None]
+    for key in bad:
+        del entry[key]
+    return bool(bad)
 
 
 def reset_step_is_a_climb(undo, total_wh, max_w, now):
@@ -10090,6 +10108,8 @@ class Plugin(indigo.PluginBase):
             return None, None
         with self._energy_lock:
             entry = self.energy_data.get(key, {})
+            if drop_unreadable_energy_numbers(entry):
+                self._energy_dirty = True
 
             # v3.16.2 — TWO-STRIKE COUNTER-RESET RULE.
             #
@@ -10339,10 +10359,10 @@ class Plugin(indigo.PluginBase):
                     # twice (the poll and the live link both hold it at start),
                     # not a second reading: it agrees with nothing yet.
                     return 0.0, 0.0
-                prov      = entry.pop("provisional_wh")
+                prov      = stored_energy_number(entry.pop("provisional_wh"))
                 prov_date = str(entry.pop("provisional_date", "") or "")
                 prov_ticks.pop(key, None)
-                if (isinstance(prov, (int, float)) and not isinstance(prov, bool)
+                if (prov is not None
                         and total_wh <= prov + ENERGY_FIRST_AGREE_WH
                         and prov_date == today_str):
                     # The second reading agrees: a counter that really started at 0.
@@ -10583,6 +10603,8 @@ class Plugin(indigo.PluginBase):
                 month_rolled = False
                 with self._energy_lock:
                     entry = self.energy_data.get(key, {})
+                    if drop_unreadable_energy_numbers(entry):
+                        self._energy_dirty = True
 
                     # Looked at again under the lock: a poll on another thread
                     # may have rolled this device over while the read above was

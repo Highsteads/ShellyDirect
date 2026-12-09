@@ -736,3 +736,62 @@ def test_an_integer_too_long_for_a_float_in_the_record_raises_nothing(
     entry = r.p.energy_data["1"]
     assert "reset_undo" not in entry and entry["day_baseline_wh"] == day_base
     assert len(_glitch_lines(lines)) == glitches
+
+
+# -- the same in the device's own entry (v4.7.5) ------------------------------
+#
+# The entry's numbers are the record's neighbours in the energy file. One that
+# cannot be read is treated as one that is not there.
+
+@pytest.mark.parametrize("bad", [HUGE, -HUGE, "text", None, float("nan"), -1.0, True])
+@pytest.mark.parametrize("key, today, month", [
+    ("day_baseline_wh",   0.0,  1.75),     # today starts from this reading
+    ("month_baseline_wh", 0.25, 0.0),      # and so does the month
+    ("last_total_wh",     0.25, 1.75),
+    ("last_today_kwh",    0.25, 1.75),
+    ("last_month_kwh",    0.25, 1.75),
+])
+def test_an_unreadable_number_in_the_entry_counts_as_absent(
+        plugin_mod, monkeypatch, key, bad, today, month):
+    r = young(plugin_mod, monkeypatch)
+    r.p.energy_data["1"][key] = bad
+    got = play(r, [("poll", 2250.0)], gap=60.0)[0]
+    assert got[0] == pytest.approx(today) and got[1] == pytest.approx(month)
+    entry = r.p.energy_data["1"]
+    assert plugin_mod.stored_energy_number(entry[key]) is not None
+    assert r.p._energy_dirty
+
+
+@pytest.mark.parametrize("key", ["last_today_kwh", "last_month_kwh"])
+def test_a_held_low_reading_shows_nothing_for_an_unreadable_last_figure(
+        plugin_mod, monkeypatch, lines, key):
+    r = young(plugin_mod, monkeypatch)
+    r.p.energy_data["1"][key] = HUGE
+    got = r.p._calc_energy(1, 10.0)
+    want = (0.0, 1.7) if key == "last_today_kwh" else (0.2, 0.0)
+    assert (got[0], got[1]) == want
+    assert key not in r.p.energy_data["1"]
+
+
+@pytest.mark.parametrize("bad", [HUGE, "text"])
+def test_an_unreadable_held_first_zero_counts_from_the_reading(
+        plugin_mod, monkeypatch, bad):
+    r = young(plugin_mod, monkeypatch)
+    r.p.energy_data["1"] = {"provisional_wh": bad, "provisional_date": DAY}
+    got = r.p._calc_energy(1, 50.0)
+    assert (got[0], got[1]) == (0.0, 0.0)
+    assert r.p.energy_data["1"]["day_baseline_wh"] == 50.0
+
+
+@pytest.mark.parametrize("key", ["day_baseline_wh", "month_baseline_wh",
+                                 "last_total_wh", "last_today_kwh",
+                                 "last_month_kwh"])
+def test_the_midnight_reset_rolls_over_past_an_unreadable_number(
+        plugin_mod, monkeypatch, lines, key):
+    r = young(plugin_mod, monkeypatch)
+    r.p.energy_data["1"][key] = HUGE
+    play(r, [("midnight", NEXT, 2250.0)])
+    entry = r.p.energy_data["1"]
+    assert entry["day_date"] == NEXT and entry["day_baseline_wh"] == 2250.0
+    assert plugin_mod.stored_energy_number(entry["month_baseline_wh"]) is not None
+    assert not [m for _lvl, m in lines if "failed" in m]

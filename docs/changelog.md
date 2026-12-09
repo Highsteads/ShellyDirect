@@ -7,6 +7,12 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.7.5 — 9 December 2026
+
+The rest of what 4.7.3 left. Nothing new is sent to a Shelly.
+
+A hand-edited energy file could still stop every reading for a device with a number too large to use in that device's own starting totals or last reading. The plugin now treats any figure there that it cannot read (too large, text, empty or below zero) as one that is not there: a day or month with no starting total begins from the next reading, and a last figure that cannot be read counts as none. The same applies to a first reading of zero still waiting to be confirmed. 4.7.4 mended the carried-over amounts only.
+
 ## 4.7.4 — 9 December 2026
 
 The four small items left from the independent check of 4.7.3. Nothing new is sent to a Shelly.
