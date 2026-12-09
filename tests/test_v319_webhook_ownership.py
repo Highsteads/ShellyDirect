@@ -359,7 +359,7 @@ def test_a_reset_is_undone_when_the_counter_comes_back(plugin_mod, monkeypatch, 
     calc(host, 7, 0.0)                           # second strike: committed
     today, _month = calc(host, 7, 80600.0)       # the real counter again
     assert abs(today - 0.6) < 1e-9, "baseline restored, not 80.6 kWh 'today'"
-    assert still_clock.reads, "the return was judged on the pinned clock"
+    assert still_clock.reads == 2, "the return was judged on the pinned clock"
 
 
 def test_a_genuine_reset_stays_reset(plugin_mod, monkeypatch, still_clock):

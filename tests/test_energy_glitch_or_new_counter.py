@@ -711,11 +711,19 @@ def test_an_integer_too_long_for_a_float_is_not_a_number(plugin_mod):
     assert plugin_mod.stored_energy_number(10 ** 300) == 1e300
 
 
+def test_a_carry_too_long_for_a_float_adds_nothing(plugin_mod):
+    assert plugin_mod.energy_carry_wh({"day_carry_wh": HUGE}, "day_carry_wh") == 0.0
+    assert plugin_mod.energy_carry_wh({"day_carry_wh": -HUGE}, "day_carry_wh") == 0.0
+    assert plugin_mod.energy_carry_wh({"day_carry_wh": 5}, "day_carry_wh") == 5.0
+
+
 @pytest.mark.parametrize("key, today, month, day_base, glitches", [
     ("day_baseline_wh",   2.45, 3.95, 0.0,    0),    # the record is dropped
     ("month_baseline_wh", 0.25, 0.25, 2000.0, 1),    # falls back to the day's
     ("seen_wh",           0.25, 1.75, 2000.0, 1),    # the whole reading is the step
     ("seen_ts",           0.25, 1.75, 2000.0, 1),    # judged on two minutes
+    ("day_carry_wh",      0.25, 1.75, 2000.0, 1),    # a carry that cannot be read adds nothing
+    ("month_carry_wh",    0.25, 1.75, 2000.0, 1),
 ])
 def test_an_integer_too_long_for_a_float_in_the_record_raises_nothing(
         plugin_mod, monkeypatch, lines, key, today, month, day_base, glitches):

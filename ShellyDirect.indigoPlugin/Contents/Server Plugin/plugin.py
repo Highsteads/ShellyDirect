@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
-# Date:        08-12-2026 13:32
-# Version:     4.7.3
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1, 4.7.4); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
+# Date:        09-12-2026 15:17
+# Version:     4.7.4
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -271,14 +271,19 @@ ENERGY_CARRY_KEYS = ("day_carry_wh", "month_carry_wh")
 def energy_carry_wh(entry, key):
     """A carry from an energy entry, in Wh. 0.0 when the key is absent (every
     file written before v4.7.0), and 0.0 for anything that is not a finite
-    number above zero: text, a bool, NaN or infinity from a damaged file. A
+    number above zero: text, a bool, NaN, infinity or an integer above the
+    largest float, from a damaged file. A
     carry is only ever added to a figure, so an unreadable one adds nothing."""
     value = entry.get(key) if isinstance(entry, dict) else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0.0
-    if not math.isfinite(value) or value <= 0:
+    try:
+        if not math.isfinite(value) or value <= 0:
+            return 0.0
+        return float(value)
+    except OverflowError:
+        # v4.7.4: an integer above the largest float, typed in by hand.
         return 0.0
-    return float(value)
 
 
 def set_energy_carry(entry, key, wh):
@@ -304,7 +309,7 @@ def stored_energy_number(value):
             return None
         return float(value)
     except OverflowError:
-        # v4.7.3: an integer too long for a float (309 digits or more, typed
+        # v4.7.3: an integer above the largest float (about 1.8e308, typed
         # into the file by hand). math.isfinite raises on it, and that stopped
         # the whole poll for the device, on/off and power included.
         return None

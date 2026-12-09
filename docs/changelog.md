@@ -7,6 +7,12 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.7.4 — 9 December 2026
+
+The four small items left from the independent check of 4.7.3. Nothing new is sent to a Shelly.
+
+An energy file edited by hand could still hold a whole number too large to use (above about 1.8 followed by 308 noughts) in a carried-over amount, and that stopped every reading for the device. The plugin now counts such an amount as nothing. Tests cover it, and one test's check is now exact.
+
 ## 4.7.3 — 8 December 2026
 
 The last small items from the independent check of 4.7.2. Nothing new is sent to a Shelly.
