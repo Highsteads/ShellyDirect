@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1, 4.7.4, 4.7.5); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
-# Date:        09-12-2026
-# Version:     4.7.6
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1, 4.7.4, 4.7.5, 4.7.7); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
+# Date:        10-12-2026
+# Version:     4.7.7
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -4510,7 +4510,12 @@ class Plugin(indigo.PluginBase):
                     except KeyError:
                         name = f"Device {dev_id_str}"
 
-                    for record in entry.get("history", []):
+                    # v4.7.7: a history that is not a list (a damaged file)
+                    # gives no rows; the other devices still export.
+                    history = entry.get("history")
+                    if not isinstance(history, list):
+                        continue
+                    for record in history:
                         writer.writerow([
                             record.get("date", ""),
                             name,
@@ -10656,12 +10661,16 @@ class Plugin(indigo.PluginBase):
                         yesterday_kwh = energy_figure_kwh(entry, "day", total_wh)
                         banked_days   = _days_between(day_date, today_str)
                         if banked_days is not None and 0 < banked_days <= STALE_BANK_MAX_DAYS:
-                            entry.setdefault("history", []).append({
-                                "date": day_date,
-                                "kwh":  round(yesterday_kwh, 4),
-                            })
-                            # Keep only the last HISTORY_DAYS entries
-                            entry["history"] = entry["history"][-HISTORY_DAYS:]
+                            # v4.7.7: a history that is not a list (a damaged
+                            # file) is left as it is and no row is banked; the
+                            # day still starts again below.
+                            if isinstance(entry.setdefault("history", []), list):
+                                entry["history"].append({
+                                    "date": day_date,
+                                    "kwh":  round(yesterday_kwh, 4),
+                                })
+                                # Keep only the last HISTORY_DAYS entries
+                                entry["history"] = entry["history"][-HISTORY_DAYS:]
                         elif yesterday_kwh > 0:
                             stale.append(dev.name)
 

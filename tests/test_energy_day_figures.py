@@ -833,6 +833,50 @@ def test_the_midnight_reset_and_a_meta_that_is_not_a_table(
     assert p.energy_data["1"]["day_baseline_wh"] == 100.0
 
 
+@pytest.mark.parametrize("bad", [None, 5, [1], "text"])
+def test_a_damaged_meta_entry_leaves_the_good_entries_loaded(
+        plugin_mod, monkeypatch, lines, tmp_path, bad):
+    path = tmp_path / "energy_data.json"
+    path.write_text(json.dumps({"1": {"day_baseline_wh": 5.0}, "__meta__": bad}),
+                    encoding="utf-8")
+    p = make_plugin(plugin_mod, monkeypatch, path=path)
+    p._load_energy_data()
+    assert p.energy_data["1"] == {"day_baseline_wh": 5.0}
+    assert p.energy_data["__meta__"] == {}
+    assert path.exists()                      # not moved aside as unreadable
+
+
+# -- a history that is not a list (v4.7.7) -------------------------------------
+
+BAD_HISTORIES = [None, 5, True, "text", {"date": "2026-12-09"}]
+
+
+@pytest.mark.parametrize("bad", BAD_HISTORIES)
+def test_the_midnight_reset_leaves_a_history_that_is_not_a_list(
+        plugin_mod, monkeypatch, lines, bad):
+    p = make_plugin(plugin_mod, monkeypatch, [_Dev(dev_id=1)], total=100.0)
+    p.energy_data = {"1": {"day_baseline_wh": 40.0, "day_date": "2026-12-09",
+                           "history": bad}}
+    p._midnight_reset("2026-12-10")
+    assert p.energy_data["1"]["history"] == bad
+    assert p.energy_data["1"]["day_baseline_wh"] == 100.0
+    assert p.energy_data["1"]["day_date"] == "2026-12-10"
+    assert not any("failed" in str(line) for line in lines)
+
+
+@pytest.mark.parametrize("bad", BAD_HISTORIES)
+def test_the_export_skips_a_history_that_is_not_a_list(
+        plugin_mod, monkeypatch, lines, tmp_path, bad):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    p = make_plugin(plugin_mod, monkeypatch)
+    p.energy_data = {"1": {"history": bad},
+                     "2": {"history": [{"date": "2026-12-09", "kwh": 1.5}]}}
+    p.menuExportEnergyHistory()
+    (out,) = (tmp_path / "Documents" / "Indigo" / "ShellyDirect").iterdir()
+    rows = out.read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 2 and rows[1].startswith("2026-12-09,") and rows[1].endswith(",1.5")
+
+
 def test_a_good_file_is_not_marked_unsaved_on_load(plugin_mod, monkeypatch, tmp_path):
     path = tmp_path / "energy_data.json"
     path.write_text(json.dumps({"1": {}, "__meta__": {}}), encoding="utf-8")
