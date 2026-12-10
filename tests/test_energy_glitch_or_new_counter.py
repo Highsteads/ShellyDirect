@@ -795,3 +795,13 @@ def test_the_midnight_reset_rolls_over_past_an_unreadable_number(
     assert entry["day_date"] == NEXT and entry["day_baseline_wh"] == 2250.0
     assert plugin_mod.stored_energy_number(entry["month_baseline_wh"]) is not None
     assert not [m for _lvl, m in lines if "failed" in m]
+
+
+@pytest.mark.parametrize("key", ["day_carry_wh", "month_carry_wh"])
+def test_an_unreadable_carry_in_the_entry_adds_nothing_to_a_reading(
+        plugin_mod, monkeypatch, key):
+    """A carry is not dropped from the entry, so only the figures are looked at."""
+    r = young(plugin_mod, monkeypatch)
+    r.p.energy_data["1"][key] = HUGE
+    got = play(r, [("poll", 2250.0)], gap=60.0)[0]
+    assert got[0] == pytest.approx(0.25) and got[1] == pytest.approx(1.75)
