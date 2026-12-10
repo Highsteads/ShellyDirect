@@ -206,6 +206,27 @@ def test_a_shelly_holding_off_sign_ins_ends_only_this_session(plugin_mod):
         link._session()
 
 
+@pytest.mark.parametrize("code", [500, -103, 404, "401", None])
+def test_an_error_that_is_not_a_401_leaves_the_link_up(plugin_mod, code):
+    """Only an exact 401 may start the password path. Any other error on a
+    Shelly with no password is ignored and the link carries on."""
+    got, ups = [], []
+    plugin = _plugin(None, got, ups)
+
+    class Grumpy(FakeShelly):
+        def send(self, text):
+            frame = json.loads(text)
+            self.sent.append(frame)
+            self.queue.append(json.dumps({"id": frame["id"], "src": SRC,
+                                          "error": {"code": code, "message": "no"}}))
+            self.queue.append(json.dumps(NOTIFY))
+
+    link = plugin_mod.ShellyLink(plugin, IP, connect=lambda url, **k: Grumpy(link, "x"))
+    link._session()   # must not raise LinkAuthRefused
+    assert [m.get("method") for m in got] == ["NotifyStatus"]
+    assert all("error" not in m for m in got)
+
+
 @pytest.mark.parametrize("error", [
     {"code": 500, "message": "boom"},
     {"code": 401, "message": "not json"},
