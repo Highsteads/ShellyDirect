@@ -5,7 +5,7 @@ nav_order: 6
 
 # Energy tracking
 
-A Shelly Relay with **Has Power Monitoring (PM)** ticked, and every Shelly Energy Meter, shows how much energy has passed through it today and this month.
+A Shelly Relay with **Has Power Monitoring (PM)** ticked, and every Shelly Energy Meter and Power Meter, shows how much energy has passed through it today and this month.
 
 ## How it is counted
 
@@ -32,7 +32,7 @@ The plugin keeps each device's starting totals and history in `energy_data.json`
 
 ## Thirty days of history
 
-The plugin keeps one figure a day for each device for the last 30 days. **Plugins → Shelly Direct → Export Energy History to CSV** writes them to a spreadsheet file with three columns, **Date**, **Device** and **kWh**. The file goes in the **Documents/Indigo/ShellyDirect** folder in the home folder of the Mac user that runs Indigo, named after today's date, such as `energy_history_2026-09-27.csv`. The Event Log says where it went and how many rows it wrote.
+The plugin keeps one figure a day for each device for the last 30 days. **Plugins → Shelly Direct → Export Energy History to CSV** writes them to a spreadsheet file with three columns, **Date**, **Device** and **kWh**. The file goes in the **Documents/Indigo/ShellyDirect** folder in the home folder of the Mac user that runs Indigo, named after today's date, such as `energy_history_2026-09-27.csv`. The Event Log says where it went and how many rows it wrote. A row the plugin cannot read, which can only come from a hand-edited energy file, is left out, and the Event Log says how many.
 
 ## High Power Alert
 

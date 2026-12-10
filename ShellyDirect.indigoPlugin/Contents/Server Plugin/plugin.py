@@ -2,17 +2,19 @@
 # -*- coding: utf-8 -*-
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
-#              Relay, Cover, Dimmer, RGBW, Energy Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1, 4.7.4, 4.7.5, 4.7.7); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
+#              Relay, Cover, Dimmer, RGBW, Energy Meter, Power Meter, Sensors
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1, 4.8.0); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1, 4.7.4, 4.7.5, 4.7.7); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
 # Date:        10-12-2026
-# Version:     4.7.7
+# Version:     4.8.0
 #
 # Release history: docs/changelog.md in the repository.
 
+import base64
 import concurrent.futures
 import contextlib
 import csv
 import errno
+import hashlib
 import http.client
 import http.server
 import indigo
@@ -88,6 +90,12 @@ try:
     from IndigoSecrets import SHELLY_DISCOVERY_SUBNETS as _SECRETS_SHELLY_SUBNETS
 except ImportError:
     _SECRETS_SHELLY_SUBNETS = ""
+try:
+    # v4.8.0: a password for one Shelly, keyed by its MAC, for a house where
+    # not every Shelly shares the plugin's password.
+    from IndigoSecrets import SHELLY_DEVICE_PASSWORDS as _SECRETS_SHELLY_DEVICE_PASSWORDS
+except ImportError:
+    _SECRETS_SHELLY_DEVICE_PASSWORDS = {}
 
 
 _LOG_LEVELS = {
@@ -193,21 +201,57 @@ DEVICE_ERROR_WORDS = {
     "cal_abort":          "calibration stopped",
     "obstruction":        "obstruction",
     "safety_switch":      "safety switch",
+    # A PM1 power meter's own words (Shelly PM1 docs, Status "errors").
+    "out_of_range:voltage":   "voltage beyond what it can measure",
+    "out_of_range:current":   "current beyond what it can measure",
+    "out_of_range:apower":    "power beyond what it can measure",
+    "out_of_range:aprtpower": "apparent power beyond what it can measure",
+}
+
+# A PM1 power meter's alarm flags (Shelly PM1 docs, Status "flags"): set when a
+# reading passes a limit the user set on the Shelly (PM1 config "alarms").
+METER_FLAG_WORDS = {
+    "undervoltage": "voltage below its alarm level",
+    "overvoltage":  "voltage above its alarm level",
+    "undercurrent": "current below its alarm level",
+    "overcurrent":  "current above its alarm level",
+    "underpower":   "power below its alarm level",
+    "overpower":    "power above its alarm level",
+}
+
+# v4.8.0: device types built from Shelly's documents and not yet seen working
+# on real hardware. Creating one logs a line asking for a report.
+UNPROVEN_TYPES = {
+    "shellyPM": "Shelly Power Meter (Plus PM Mini, PM Mini Gen 3, Plug PM Gen 3)",
 }
 
 
-def device_errors_phrase(errors):
+def unproven_type_note(type_id, name):
+    """The one INFO line for a newly created device of a type not yet proven
+    on real hardware, or None for any other type."""
+    label = UNPROVEN_TYPES.get(type_id)
+    if not label:
+        return None
+    return (f'"{name}" is a {label}. This device type was built from Shelly\'s '
+            f"documents and has not yet been proven on a real one. If it works for "
+            f"you, or does not, please say so on the plugin's GitHub page "
+            f"(github.com/Highsteads/ShellyDirect/issues), so it can be marked as proven.")
+
+
+def device_errors_phrase(errors, table=None):
     """The deviceErrors text for the `errors` list of a status (finding 156):
     the words joined with commas and "and", "" when the list is empty. None
-    when `errors` is not a list at all, which says nothing either way."""
+    when `errors` is not a list at all, which says nothing either way.
+    `table` is the word map (DEVICE_ERROR_WORDS unless given)."""
     if not isinstance(errors, list):
         return None
+    table = DEVICE_ERROR_WORDS if table is None else table
     words = []
     for raw in errors:
         word = str(raw).strip()
         if not word:
             continue
-        shown = DEVICE_ERROR_WORDS.get(word.lower(), f'"{word}"')
+        shown = table.get(word.lower(), f'"{word}"')
         if shown not in words:
             words.append(shown)
     if len(words) <= 1:
@@ -415,6 +459,15 @@ PLUGIN_ID    = "com.clives.indigoplugin.shellydirect"
 # keeping. SQL Logger reads the comma-separated `sqlLoggerIgnoreStates` shared
 # prop, case-insensitively.
 SQL_LOGGER_CHURN_STATES = ("countsOnTime", "sysUptime", "wifiRssi")
+# v4.8.0: and per type, the readings that move on nearly every poll and say
+# nothing worth a history row. Mains frequency wanders by a hundredth of a
+# hertz all day.
+SQL_LOGGER_CHURN_BY_TYPE = {"shellyPM": ("frequencyHz",)}
+
+
+def sql_logger_churn_states(type_id):
+    """The states a device of this type keeps out of SQL Logger's history."""
+    return SQL_LOGGER_CHURN_STATES + SQL_LOGGER_CHURN_BY_TYPE.get(type_id, ())
 
 
 def merge_sql_logger_ignore(existing, extra=SQL_LOGGER_CHURN_STATES):
@@ -1931,6 +1984,158 @@ def price_now(spans, now_utc):
     return None
 
 
+# ── Shelly sign-in (v4.8.0) ──────────────────────────────────────────────────
+# A Shelly with a password set wants a SHA-256 digest on every request, on the
+# websocket as well as over HTTP (Shelly docs, "Authentication"): the device
+# answers a request without one with error 401 and a challenge (realm = the
+# device id, nonce, algorithm). The answer goes in the request as an "auth"
+# object: realm, username (always "admin" on a Shelly), nonce, cnonce, nc,
+# response and algorithm, where
+#   ha1 = SHA256(user:realm:password), ha2 = SHA256("dummy_method:dummy_uri"),
+#   response = SHA256(ha1:nonce:nc:cnonce:auth:ha2).
+# nc as a plain number, from the challenge's own nc (1 when it has none) and
+# one up per request, as home-assistant-libs/aioshelly (Apache-2.0) does in
+# rpc_device/wsrpc.py, AuthData. A nonce lasts an hour; a later 401 marked
+# "stale" asks for the same password on a new nonce.
+
+SHELLY_ADMIN_USER = "admin"
+LINK_AUTH_HA2_TEXT = "dummy_method:dummy_uri"
+LINK_AUTH_RETRY_SECS = 3600   # a refused password is tried again after this
+LINK_AUTH_MAX_TRIES  = 4      # challenges answered in one session with no success
+
+
+class LinkAuthRefused(Exception):
+    """The live link stops for good (until the password changes or an hour
+    passes): the Shelly refused the password, wants one and none is set, or
+    its challenge names a different Shelly. Polling carries on."""
+
+
+def _sha256_hex(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def link_auth_challenge(error):
+    """The challenge in a websocket error reply, or None when the reply is
+    not a 401 or its challenge cannot be read or uses another algorithm.
+    `error` is the reply's "error" object; its message is the challenge as
+    JSON text."""
+    if not isinstance(error, dict) or error.get("code") != 401:
+        return None
+    raw = error.get("message")
+    try:
+        found = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return None
+    if not isinstance(found, dict):
+        return None
+    if not isinstance(found.get("nonce"), (str, int)) or isinstance(found.get("nonce"), bool):
+        return None
+    if not isinstance(found.get("realm"), str) or not found["realm"]:
+        return None
+    if str(found.get("algorithm") or "SHA-256") != "SHA-256":
+        return None
+    return found
+
+
+def link_auth_nc(challenge):
+    """The first nc to use on a challenge: its own, else 1."""
+    try:
+        nc = int(challenge.get("nc", 1))
+    except (TypeError, ValueError):
+        return 1
+    return nc if nc >= 1 else 1
+
+
+def digest_auth_frame(user, password, challenge, nc, cnonce=None):
+    """The "auth" object for one websocket request (see above)."""
+    realm = str(challenge.get("realm") or "")
+    nonce = str(challenge.get("nonce") or "")
+    if cnonce is None:
+        cnonce = base64.b64encode(os.urandom(16)).decode("ascii")
+    ha1 = _sha256_hex(f"{user}:{realm}:{password}")
+    ha2 = _sha256_hex(LINK_AUTH_HA2_TEXT)
+    return {"realm": realm, "username": user, "nonce": challenge.get("nonce"),
+            "cnonce": cnonce, "nc": nc,
+            "response": _sha256_hex(f"{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}"),
+            "algorithm": "SHA-256"}
+
+
+def realm_names_another_shelly(realm, macs):
+    """True when the challenge's realm (the device id, "<model>-<mac>") names
+    a MAC and none of `macs` (the stored MACs of this plugin's devices at the
+    address) is it. A realm with no MAC in it, or no MAC stored, cannot say,
+    so it is False: the HTTP sign-in has the same rule for an unchecked
+    address (_is_bound_address)."""
+    found = mac_from_instance(realm)
+    known = {normalise_mac(m) for m in (macs or ()) if normalise_mac(m)}
+    return bool(found and known and found not in known)
+
+
+def secrets_device_password(mac, table=None):
+    """The password IndigoSecrets.SHELLY_DEVICE_PASSWORDS gives this MAC, or
+    "". Keys are matched however the MAC is written (colons, case)."""
+    table = _SECRETS_SHELLY_DEVICE_PASSWORDS if table is None else table
+    want = normalise_mac(mac)
+    if not want or not isinstance(table, dict):
+        return ""
+    for key, value in table.items():
+        if normalise_mac(key) == want and isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def sign_in_fingerprint(user, password):
+    """A stand-in for a user name and password that says only whether they
+    changed. Never logged."""
+    return _sha256_hex(f"{user}\x00{password}")
+
+
+def sign_in_for(host, address, creds=None):
+    """(user, password) to answer a Shelly's Digest challenge at `address`
+    with, or None to send nothing.
+
+    The password is the device's own (IndigoSecrets.SHELLY_DEVICE_PASSWORDS
+    by MAC, else the device's Password field), else the plugin's. Either goes
+    only to an address that is bound (_is_bound_address): the stored address
+    of an enabled device of this plugin that no check has found another
+    Shelly at. A device's own password is only ever looked up for such an
+    address. `creds` False sends nothing, True sends whatever is set, None
+    decides by the address. The user is the plugin's Shelly Username, else
+    "admin", the only user a Shelly has."""
+    if creds is False:
+        return None
+    user   = str(getattr(host, "shelly_user", "") or "").strip() or SHELLY_ADMIN_USER
+    shared = str(getattr(host, "shelly_pass", "") or "")
+    lookup = getattr(host, "_device_password", None)
+    own    = lookup(address) if callable(lookup) else ""
+    if own:
+        return user, own
+    if not shared:
+        return None
+    if creds is None:
+        creds = host._is_bound_address(address)
+    return (user, shared) if creds else None
+
+
+def password_summary(host, devs):
+    """Show Plugin Info (v4.8.0): which Shelly passwords are set, never what
+    they are."""
+    own = 0
+    for d in devs:
+        if getattr(d, "deviceTypeId", "") in GATEWAY_CHILD_TYPES:
+            continue
+        props = getattr(d, "pluginProps", {}) or {}
+        if (secrets_device_password(props.get("mac_address", ""))
+                or str(props.get("device_password", "") or "").strip()):
+            own += 1
+    parts = []
+    if str(getattr(host, "shelly_pass", "") or ""):
+        parts.append("one for all")
+    if own:
+        parts.append(f"{count_words(own, 'device')} with {'its' if own == 1 else 'their'} own")
+    return " and ".join(parts) if parts else "none"
+
+
 def drop_bound_set(host):
     """Forget the sign-in's bound set, so the next request walks the devices
     again. The count lets a walk that was under way when this happened see
@@ -2190,6 +2395,7 @@ LINK_COMPONENTS = {
     "shellyRGBW":   ("rgb:{chan}", "rgbw:{chan}", "light:{chan}"),
     "shellyI4":     ("input:0", "input:1", "input:2", "input:3"),
     "shellyEM":     ("em:{chan}", "em1:{chan}", "emdata:{chan}", "em1data:{chan}"),
+    "shellyPM":     ("pm1:{chan}",),
 }
 
 # v4.5.0: the device state that says whether INDIGO'S link to the Shelly is up.
@@ -2341,6 +2547,16 @@ class ShellyLink:
             self.connected_at = 0.0
             try:
                 self._session()
+            except LinkAuthRefused as exc:
+                # v4.8.0: no password that works. Not tried again from here:
+                # the plugin holds the address off and polls it meanwhile.
+                self.stop_event.set()
+                refused = getattr(self.plugin, "_link_auth_refused", None)
+                if callable(refused):
+                    try:
+                        refused(self.ip, str(exc))
+                    except Exception as inner:
+                        self.plugin.logger.debug(f"live link {self.ip}: {inner}")
             except Exception as exc:
                 self.plugin.logger.debug(f"live link {self.ip}: {type(exc).__name__}: {exc}")
             was = self.connected
@@ -2366,13 +2582,51 @@ class ShellyLink:
             ctx.check_hostname = False
             ctx.verify_mode = _ssl.CERT_NONE
             kwargs["ssl"] = ctx
+        # v4.8.0: the password for this Shelly, read afresh for each session.
+        sign_in_fn = getattr(self.plugin, "_link_sign_in", None)
+        sign_in = sign_in_fn(self.ip) if callable(sign_in_fn) else None
+        auth = {"challenge": None, "nc": 1, "ok": False, "tries": 0}
         with self._connect_fn()(f"{scheme}://{self.ip}/rpc", **kwargs) as ws:
             req = 0
 
             def ask():
                 nonlocal req
                 req += 1
-                ws.send(json.dumps({"id": req, "src": LINK_SRC, "method": "Shelly.GetStatus"}))
+                frame = {"id": req, "src": LINK_SRC, "method": "Shelly.GetStatus"}
+                if auth["challenge"] is not None:
+                    frame["auth"] = digest_auth_frame(sign_in[0], sign_in[1],
+                                                      auth["challenge"], auth["nc"])
+                    auth["nc"] += 1
+                ws.send(json.dumps(frame))
+
+            def answer(error):
+                """A reply carrying an error. A 401 is answered with the
+                password (and asked once more) or ends the link for good; a
+                429 (the Shelly holding off sign-ins) ends this session, so
+                the usual back-off applies. Nothing else is done with it."""
+                code = error.get("code") if isinstance(error, dict) else None
+                if code == 429:
+                    raise ConnectionError("the Shelly asked to wait before signing in")
+                if code != 401:
+                    return
+                challenge = link_auth_challenge(error)
+                if sign_in is None:
+                    raise LinkAuthRefused("no password")
+                if challenge is None:
+                    raise LinkAuthRefused("refused")
+                if realm_names_another_shelly(challenge.get("realm"), sign_in[2]):
+                    raise LinkAuthRefused("another shelly")
+                # A second challenge after one was answered and nothing came
+                # back right is the password refused, unless the Shelly says
+                # only the nonce ran out ("stale").
+                if (auth["challenge"] is not None and not auth["ok"]
+                        and challenge.get("stale") is not True):
+                    raise LinkAuthRefused("refused")
+                auth["tries"] += 1
+                if auth["tries"] > LINK_AUTH_MAX_TRIES:
+                    raise LinkAuthRefused("refused")
+                auth.update(challenge=challenge, nc=link_auth_nc(challenge), ok=False)
+                ask()
 
             ask()
             last_ask = time.time()
@@ -2395,6 +2649,16 @@ class ShellyLink:
                     msg = json.loads(raw)
                 except ValueError:
                     continue
+                if not isinstance(msg, dict):
+                    continue
+                # v4.8.0: a reply carrying an error (a 401 asking for the
+                # password, most of all) says nothing about the Shelly's
+                # state and never makes the link live.
+                if "error" in msg and "method" not in msg:
+                    answer(msg.get("error"))
+                    continue
+                if "result" in msg and auth["challenge"] is not None:
+                    auth["ok"], auth["tries"] = True, 0
                 # Only a frame the plugin accepted (from the Shelly its devices
                 # are) makes the link live. A different Shelly at the address
                 # must not hold liveConnection True or slow the poll that finds
@@ -2488,6 +2752,13 @@ APP_INFO = {
     "S3EMG3":        ("3EM Gen 3",            False,  "shellyEM",     3),
     # RGBW -----------------------------------------------------------------
     "PlusRGBWPM":    ("Plus RGBW PM",          True,  "shellyRGBW",   1),
+    # Power meter, no relay: one PM1 component, pm1:0 (v4.8.0). App strings
+    # from usnasoft/shellyscanner's device classes, and MiniPMG3 also from a
+    # recorded Shelly.GetDeviceInfo (Luligu/matterbridge-shelly mock files);
+    # the components from Shelly's device pages (PM1, no Switch).
+    "PlusPMMini":    ("Plus PM Mini",          True,  "shellyPM",     1),
+    "MiniPMG3":      ("PM Mini Gen 3",         True,  "shellyPM",     1),
+    "PlugPMG3":      ("Plug PM Gen 3",         True,  "shellyPM",     1),
 }
 
 # Suffixes a firmware build or an add-on appends to the base app name.
@@ -2530,6 +2801,7 @@ INPUT_TYPES     = {"shellyRelay", "shellyUni", "shellyI4"}
 SENSOR_NATIVE_KIND = {
     "shellyHT":    "value",   # temperature
     "shellyEM":    "value",   # total power
+    "shellyPM":    "value",   # power (v4.8.0)
     "shellySmoke": "onoff",   # smoke alarm
     "shellyFlood": "onoff",   # flood alarm
     "shellyI4":    "onoff",   # input 1
@@ -2627,7 +2899,8 @@ def detect_shelly_devices(device_info, config_keys):
     ems      = _ids("em") + _ids("em1")
     switches = _ids("switch")
     inputs   = _ids("input")
-    has_pm   = bool(_ids("pm1")) or bool(ems)
+    meters   = _ids("pm1")
+    has_pm   = bool(meters) or bool(ems)
 
     def _mk(type_id, channels, pm):
         return [{"device_type_id": type_id, "channel": c, "has_pm": pm,
@@ -2645,6 +2918,10 @@ def detect_shelly_devices(device_info, config_keys):
         return _mk("shellyEM", ems, True)
     if switches:
         return _mk("shellyRelay", switches, has_pm)
+    if meters:
+        # v4.8.0: a power meter with no relay (PM Mini, Plug PM). It used to
+        # map to nothing, so discovery refused it.
+        return _mk("shellyPM", meters, True)
     if inputs:
         return _mk("shellyI4", [0], False)
     return []
@@ -2670,7 +2947,7 @@ CREATE_FAMILIES = {
     "inc_relays":  ("shellyRelay", "shellyUni"),
     "inc_covers":  ("shellyCover",),
     "inc_lights":  ("shellyDimmer", "shellyRGBW"),
-    "inc_meters":  ("shellyEM",),
+    "inc_meters":  ("shellyEM", "shellyPM"),
     "inc_sensors": ("shellyHT", "shellyI4", "shellySmoke", "shellyFlood"),
 }
 
@@ -2990,7 +3267,8 @@ def support_banner_lines(host, devs):
         ("INDIGO_SERVER_IP",         _SECRETS_INDIGO_IP),
         ("SHELLY_DISCOVERY_SUBNETS", _SECRETS_SHELLY_SUBNETS),
         ("SHELLY_USERNAME",          _SECRETS_SHELLY_USER),
-        ("SHELLY_PASSWORD",          _SECRETS_SHELLY_PASS)) if value]
+        ("SHELLY_PASSWORD",          _SECRETS_SHELLY_PASS),
+        ("SHELLY_DEVICE_PASSWORDS",  _SECRETS_SHELLY_DEVICE_PASSWORDS)) if value]
     source = (f"IndigoSecrets.py for {join_names(from_secrets)}, the Configure dialog "
               f"for the rest" if from_secrets else "the Configure dialog")
     offline_min = getattr(host, "stale_minutes", None)
@@ -3329,7 +3607,8 @@ class Plugin(indigo.PluginBase):
         missing, so a restart re-checks every device without rewriting it."""
         try:
             shared = dev.sharedProps
-            merged = merge_sql_logger_ignore(shared.get("sqlLoggerIgnoreStates", ""))
+            merged = merge_sql_logger_ignore(shared.get("sqlLoggerIgnoreStates", ""),
+                                             sql_logger_churn_states(getattr(dev, "deviceTypeId", "")))
             if merged is None:
                 return
             shared["sqlLoggerIgnoreStates"] = merged
@@ -4495,6 +4774,7 @@ class Plugin(indigo.PluginBase):
             filename  = f"energy_history_{date.today()}.csv"
             filepath  = os.path.join(out_dir, filename)
             row_count = 0
+            skipped   = 0
 
             with open(filepath, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
@@ -4516,14 +4796,26 @@ class Plugin(indigo.PluginBase):
                     if not isinstance(history, list):
                         continue
                     for record in history:
+                        # v4.7.8: one row that is not a table, or whose kWh
+                        # is not a readable number, is left out; it used to
+                        # stop the whole export for every device.
+                        kwh = (stored_energy_number(record.get("kwh"))
+                               if isinstance(record, dict) else None)
+                        if kwh is None:
+                            skipped += 1
+                            continue
                         writer.writerow([
-                            record.get("date", ""),
+                            str(record.get("date", "") or ""),
                             name,
-                            round(record.get("kwh", 0.0), 4),
+                            round(kwh, 4),
                         ])
                         row_count += 1
 
             log(f"Energy history exported: {filepath} ({row_count} rows)")
+            if skipped:
+                log(f"Energy history export: {count_words(skipped, 'row')} could not "
+                    f"be read and {'was' if skipped == 1 else 'were'} left out "
+                    f"(a damaged energy file).", level="WARNING")
         except Exception as exc:
             log(f"Energy history export failed: {exc}", level="ERROR")
         return True
@@ -7811,10 +8103,11 @@ class Plugin(indigo.PluginBase):
     # ---------------------------------------------------------------------------
 
     def _link_capable(self):
-        """Live links need the websockets package, and are not used while
-        Shelly authentication is on (a websocket carries its own digest
-        handshake, which is not implemented; those installs keep polling)."""
-        if not self.live_connection or self.shelly_user:
+        """Live links need the websockets package. v4.8.0: a Shelly with a
+        password keeps its live link too (the link answers the Shelly's
+        challenge itself, ShellyLink._session); until then a password set in
+        the plugin switched every live link off."""
+        if not self.live_connection:
             return False
         if getattr(self, "_websockets_too_old", None):
             return False       # said once at start; every connect would fail
@@ -7833,7 +8126,7 @@ class Plugin(indigo.PluginBase):
         too old, else None (not installed, unreadable, new enough, or the live
         connection is not in use)."""
         self._websockets_too_old = None
-        if not self.live_connection or self.shelly_user:
+        if not self.live_connection:
             return None
         try:
             import websockets
@@ -7876,9 +8169,9 @@ class Plugin(indigo.PluginBase):
                 if (dev.enabled and dev.configured and dev.deviceTypeId in LINK_COMPONENTS
                         and dev.id not in self._dup_ids_cached()):
                     ip = dev.pluginProps.get("ip_address", "").strip()
-                    if ip:
+                    if ip and not self._link_held_off(ip):
                         wanted.add(ip)
-        elif (self.live_connection and not self.shelly_user
+        elif (self.live_connection
               and not getattr(self, "_websockets_too_old", None)
               and not self._link_warned_import()):
             log("The live connection needs the websockets package, which is not "
@@ -7891,6 +8184,72 @@ class Plugin(indigo.PluginBase):
             link = ShellyLink(self, ip, secure=ip in self._https_hosts)
             self._links[ip] = link
             link.start()
+
+    # -- the live link and a Shelly's password (v4.8.0) ----------------------
+
+    def _link_sign_in(self, ip):
+        """(user, password, stored MACs) for the live link to answer this
+        Shelly's challenge with, or None when no password is set for it.
+        Called on the link's thread at the start of each session, so a
+        changed password is used from the next connection."""
+        pair = sign_in_for(self, ip, None)
+        if not pair:
+            return None
+        macs = [d.pluginProps.get("mac_address", "") for d in self._link_devices(ip)]
+        return pair[0], pair[1], macs
+
+    def _link_fingerprint(self, ip):
+        pair = sign_in_for(self, ip, None)
+        return sign_in_fingerprint(*pair) if pair else ""
+
+    def _link_auth_refused(self, ip, reason):
+        """Called on the link's thread when its session ends for want of a
+        password that works. The link is not tried again until the password
+        set for that Shelly changes or LINK_AUTH_RETRY_SECS pass; the devices
+        are polled meanwhile, which signs in over HTTP as before. Said once
+        per address and password, never with the password."""
+        if _is_stopping(self):
+            return
+        refused = getattr(self, "_link_refused", None)
+        if refused is None:
+            refused = self._link_refused = {}
+        try:
+            fingerprint = self._link_fingerprint(ip)
+        except Exception:
+            fingerprint = ""
+        earlier = refused.get(ip)
+        refused[ip] = (time.time(), fingerprint, reason)
+        if earlier is not None and earlier[1] == fingerprint and earlier[2] == reason:
+            return
+        names = join_names(sorted(d.name for d in self._link_devices(ip))) or ip
+        if reason == "no password":
+            text = (f"The Shelly at {ip} ({names}) has a password set, and none is set for "
+                    f"it in Indigo, so it has no live connection and every reading of it "
+                    f"fails. Put its password in the device's Password field, or in the "
+                    f"plugin's Configure dialog if all your Shellys share one.")
+        elif reason == "another shelly":
+            text = (f"The Shelly at {ip} ({names}) asked for a password in the name of a "
+                    f"different Shelly, so the password was not sent and the live "
+                    f"connection is off. The poll checks which Shelly is there.")
+        else:
+            text = (f"The Shelly at {ip} ({names}) refused the password for its live "
+                    f"connection. The device is polled instead. Check the password set "
+                    f"for it in Indigo; the live connection is tried again in an hour, or "
+                    f"as soon as the password is changed.")
+        log(text, level="WARNING")
+
+    def _link_held_off(self, ip, now=None):
+        """True while a refused live link should not be tried again."""
+        refused = getattr(self, "_link_refused", None)
+        held = refused.get(ip) if refused else None
+        if held is None:
+            return False
+        now = time.time() if now is None else now
+        if (0 <= now - held[0] < LINK_AUTH_RETRY_SECS
+                and self._link_fingerprint(ip) == held[1]):
+            return True
+        refused.pop(ip, None)
+        return False
 
     def _link_warned_import(self):
         warned = "__import__" in self._link_warned
@@ -8217,6 +8576,7 @@ class Plugin(indigo.PluginBase):
             "shellyDimmer": self._poll_dimmer,
             "shellyI4":     self._poll_i4,
             "shellyEM":     self._poll_em,
+            "shellyPM":     self._poll_pm,
             "shellyRGBW":   self._poll_rgbw,
             "shellyBluSensor": self._poll_blu_sensor,
         }
@@ -9014,6 +9374,91 @@ class Plugin(indigo.PluginBase):
         except Exception as exc:
             poll_error(self, dev, "EM poll error", exc)
 
+    # v4.8.0: the PM1 readings shown as states, (state, status field, unit).
+    PM_READINGS = (("voltage",         "voltage",   "V"),
+                   ("current",         "current",   "A"),
+                   ("apparentPowerVA", "aprtpower", "VA"),
+                   ("powerFactor",     "pf",        ""),
+                   ("frequencyHz",     "freq",      "Hz"))
+
+    def _poll_pm(self, dev):
+        """Poll a power meter with no relay: PM1.GetStatus (v4.8.0).
+
+        Built from Shelly's PM1 component page (Status: voltage, current,
+        apower, aprtpower, pf, freq, aenergy, ret_aenergy, errors, flags) and
+        a recorded PM Mini Gen 3 status. Not yet proven on a real one. Only
+        readings the Shelly sent are written: a missing field keeps what the
+        state shows, and a missing energy total never moves the baseline."""
+        ip   = self._target_ip(dev, poll=True)
+        chan = self._pref_int(dev.pluginProps, "channel_id", 0)
+        if not ip:
+            return
+        try:
+            resp = self._rget(f"http://{ip}/rpc/PM1.GetStatus?id={chan}")
+            resp.raise_for_status()
+            data = resp.json()
+            if not isinstance(data, dict):
+                raise ValueError("PM1 status is not a table")
+            num    = self._get_total_wh
+            kv     = []
+            mirror = {}
+            watts  = num(data, "apower")
+            if watts is not None:
+                kv.append({"key": "sensorValue", "value": round(watts, 1),
+                           "uiValue": f"{watts:.1f} W"})
+                mirror["watts"] = f"{watts:.1f}"
+            for key, field, unit in self.PM_READINGS:
+                value = num(data, field)
+                if value is None:
+                    continue
+                if unit == "A":
+                    shown = f"{value:.3f} A"
+                elif unit:
+                    shown = f"{value:.1f} {unit}"
+                else:
+                    shown = f"{value:.2f}"
+                kv.append({"key": key, "value": value, "uiValue": shown})
+
+            returned_wh = Plugin._energy_wh(data.get("ret_aenergy"), "total")
+            if returned_wh is not None:
+                kv.append({"key": "energyReturnedKwh", "value": round(returned_wh / 1000.0, 4),
+                           "uiValue": f"{returned_wh / 1000.0:.3f} kWh"})
+
+            total_wh = Plugin._energy_wh(data.get("aenergy"), "total")
+            if total_wh is not None:
+                figures = self._calc_energy(dev.id, total_wh, max_w=RESET_CLIMB_MAX_W)
+                today_kwh, month_kwh = figures
+                kv += energy_state_list(today_kwh, month_kwh)
+                kv += energy_date_list(dev.states, today_kwh,
+                                       energy_figures_day(self, dev.id, figures))
+                if today_kwh is not None:
+                    mirror["kwh_today"] = f"{today_kwh:.4f}"
+            else:
+                self.logger.debug(f"[{dev.name}] no PM1 energy total this poll - energy preserved")
+
+            flags = device_errors_phrase(data.get("flags", []), METER_FLAG_WORDS)
+            if flags is not None and flags != str(dev.states.get("meterAlarms") or ""):
+                kv.append({"key": "meterAlarms", "value": flags})
+
+            if _dev_stopped(self, dev.id):
+                return                  # stopped or deleted while it was read
+            kv += device_errors_list(self, dev, data)
+            if kv:
+                write_states_keeping_error(dev, kv)
+            if mirror:
+                self._mirror_states(dev, mirror)
+            self._capture_unhandled_fields(dev, data,
+                                           extra_handled={"aprtpower", "flags"})
+            self._mark_online(dev)
+            _note_polled(self, dev.id)
+
+        except requests.exceptions.ConnectionError:
+            self._poll_failed(dev, f"no route to {ip}")
+        except requests.exceptions.Timeout:
+            self._poll_failed(dev, f"timed out ({ip})")
+        except Exception as exc:
+            poll_error(self, dev, "power meter poll error", exc)
+
     def _poll_rgbw(self, dev):
         ip = self._target_ip(dev, poll=True)
         # Identity gate (v3.16.0): None means the box at that address is not
@@ -9194,11 +9639,9 @@ class Plugin(indigo.PluginBase):
         https_hosts = getattr(self, "_https_hosts", None)
         host = urllib.parse.urlsplit(url).hostname or ""
         auth = None
-        if self.shelly_user and self.shelly_pass:
-            if creds is None:
-                creds = self._is_bound_address(host)
-            if creds:
-                auth = HTTPDigestAuth(self.shelly_user, self.shelly_pass)
+        pair = sign_in_for(self, host, creds)       # v4.8.0: a device's own, or the plugin's
+        if pair:
+            auth = HTTPDigestAuth(*pair)
         if https_hosts is not None and host in https_hosts and url.startswith("http://"):
             url = "https://" + url[len("http://"):]
         secure = url.startswith("https://")
@@ -9234,12 +9677,27 @@ class Plugin(indigo.PluginBase):
         return host in self._bound_addresses()
 
     def _bound_addresses(self):
+        return self._bound_walk()[0]
+
+    def _device_password(self, host):
+        """v4.8.0: the password set for the Shelly at this address itself
+        (IndigoSecrets by MAC, else a device's Password field), or "". Only
+        for a bound address, so it never reaches a host that is not ours."""
+        if not host:
+            return ""
+        return self._bound_walk()[1].get(host, "")
+
+    def _bound_walk(self):
+        """(bound addresses, {address: that Shelly's own password}), kept for
+        BOUND_SET_SECS. Where two devices share an address (channels of one
+        Shelly) and both have a password, the lowest device id's is used."""
         now  = time.time()
         held = getattr(self, "_bound_cache", None)
         if held is not None and 0 <= (now - held[0]) < BOUND_SET_SECS:
-            return held[1]
+            return held[1], (held[2] if len(held) > 2 else {})
         drops = getattr(self, "_bound_drops", 0)
         bound = set()
+        own   = {}
         try:
             for dev in indigo.devices.iter("self"):
                 if not getattr(dev, "enabled", True):
@@ -9247,15 +9705,22 @@ class Plugin(indigo.PluginBase):
                 ip = dev.pluginProps.get("ip_address", "").strip()
                 if ip and not self._identity_flagged(dev):
                     bound.add(ip)
+                    if getattr(dev, "deviceTypeId", "") in GATEWAY_CHILD_TYPES:
+                        continue        # the gateway's own device holds its password
+                    pw = (secrets_device_password(dev.pluginProps.get("mac_address", ""))
+                          or str(dev.pluginProps.get("device_password", "") or "").strip())
+                    if pw and (ip not in own or dev.id < own[ip][0]):
+                        own[ip] = (dev.id, pw)
         except Exception as exc:
             self.logger.debug(f"bound address check: {exc}")
-            return frozenset()
+            return frozenset(), {}
         bound = frozenset(bound)
+        own   = {ip: pw for ip, (_i, pw) in own.items()}
         # A flag, a props write or a device start or stop during the walk
         # dropped the set: what was found is used for this request only.
         if getattr(self, "_bound_drops", 0) == drops:
-            self._bound_cache = (now, bound)
-        return bound
+            self._bound_cache = (now, bound, own)
+        return bound, own
 
 
     # One retry for a command that could not reach the device (v3.20.0). The
@@ -10016,6 +10481,19 @@ class Plugin(indigo.PluginBase):
             self._save_energy_data()
         return had
 
+    def deviceCreated(self, dev):
+        """v4.8.0: a device of a type not yet proven on real hardware says so
+        once, when it is made, and asks for a report. Indigo's own start of
+        the device (the base class's work) is unchanged."""
+        super().deviceCreated(dev)
+        try:
+            if getattr(dev, "pluginId", "") == self.pluginId:
+                note = unproven_type_note(dev.deviceTypeId, dev.name)
+                if note:
+                    log(note)
+        except Exception as exc:
+            self.logger.debug(f"device created: {exc}")
+
     def deviceDeleted(self, dev):
         super().deviceDeleted(dev)
         stopped = getattr(self, "_stopped_ids", None)
@@ -10540,7 +11018,7 @@ class Plugin(indigo.PluginBase):
     def _midnight_reset(self, today_str):
         month_str = today_str[:7]
         self._log_activity(f"Date changed to {today_str} - resetting daily energy baselines")
-        energy_types = {"shellyRelay", "shellyEM"}
+        energy_types = {"shellyRelay", "shellyEM", "shellyPM"}
         stale = []   # devices whose gap was too long to bank as one day
         for dev in indigo.devices.iter("self"):
             if dev.deviceTypeId not in energy_types:
@@ -10590,6 +11068,11 @@ class Plugin(indigo.PluginBase):
                         er = self._rget(f"http://{ip}/rpc/EM1Data.GetStatus?id={emchan}")
                         total_wh = Plugin._energy_wh(er.json() or {}, "total_act_energy") \
                                    if er.status_code == 200 else None
+                elif dev.deviceTypeId == "shellyPM":
+                    pmchan = self._pref_int(dev.pluginProps, "channel_id", 0)
+                    pr = self._rget(f"http://{ip}/rpc/PM1.GetStatus?id={pmchan}")
+                    total_wh = Plugin._energy_wh((pr.json() or {}).get("aenergy") or {}, "total") \
+                               if pr.status_code == 200 else None
                 else:
                     chan = self._pref_int(dev.pluginProps, "channel_id", 0)
                     sr   = self._rget(f"http://{ip}/rpc/Switch.GetStatus?id={chan}")
@@ -11789,7 +12272,7 @@ class Plugin(indigo.PluginBase):
                                     f"{len(self._links)} Shellys" if self._links
                                     else ("off" if not self.live_connection else "none yet"))),
             ("No Live Connection:", short_name_list(missing)),
-            ("Auth Enabled:",      "Yes" if self.shelly_user else "No"),
+            ("Shelly Passwords:",  password_summary(self, devs)),
             ("Firmware Notify:",   "Yes" if self.firmware_notify else "No"),
             ("Timestamps in Log:", "ON" if self.timestamp_enabled else "OFF"),
         ] + support_banner_lines(self, devs)

@@ -42,8 +42,7 @@ Discovery scans .1 to .254 on each subnet. Read from IndigoSecrets.SHELLY_DISCOV
 		<Label>Shelly Password:</Label>
 	</Field>
 	<Field id="hlpAuth" type="label" fontSize="mini" alignWithControl="true">
-		<Label>Optional. Leave blank if your Shelly devices do not have authentication enabled.
-If set, Digest Auth is used on all RPC calls. All devices must share the same credentials.
+		<Label>Optional. Leave blank if your Shellys have no password set. The password here is used for every Shelly that has none of its own; a Shelly with a different one takes it in its own device settings (Password for this Shelly). The username is "admin" when left blank, the only one a Shelly has.
 Read from IndigoSecrets.SHELLY_USERNAME / SHELLY_PASSWORD first; these fields are a fallback.</Label>
 	</Field>
 
@@ -62,7 +61,7 @@ Read from IndigoSecrets.SHELLY_USERNAME / SHELLY_PASSWORD first; these fields ar
 		<Label>Live Connection to Each Shelly:</Label>
 	</Field>
 	<Field id="hlpLive" type="label" fontSize="mini" alignWithControl="true">
-		<Label>Keeps a connection open to every Shelly so each change and button press arrives the moment it happens, and polling drops to every five minutes as a backstop. Not used while Shelly authentication is set. Untick to go back to polling and webhooks only.</Label>
+		<Label>Keeps a connection open to every Shelly so each change and button press arrives the moment it happens, and polling drops to every five minutes as a backstop. Works with a Shelly password too (from 4.8.0). Untick to go back to polling and webhooks only.</Label>
 	</Field>
 
 	<Field id="webhook_source_check" type="checkbox" defaultValue="true">

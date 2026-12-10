@@ -84,7 +84,7 @@ def test_a_poll_after_stopping_asks_nobody(plugin_mod):
     calls = []
     host = types.SimpleNamespace(_stopping=True)
     for name in ("_poll_relay", "_poll_uni", "_poll_cover", "_poll_dimmer", "_poll_i4",
-                 "_poll_em", "_poll_rgbw", "_poll_blu_sensor"):
+                 "_poll_em", "_poll_pm", "_poll_rgbw", "_poll_blu_sensor"):
         setattr(host, name, lambda dev, n=name: calls.append(n))
     plugin_mod.Plugin._poll_device(host, FakeDev(1, "Bench Plug"))
     assert calls == []

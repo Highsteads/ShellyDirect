@@ -14,7 +14,7 @@ Open these with **Plugins → Shelly Direct → Configure**. They apply to every
 | **Indigo Server IP** | The network address of the Mac that runs Indigo, such as `192.168.1.5`, or its plain host name. Your Shellys use it to send changes to Indigo. Without it the plugin does not set up any webhooks, and says so once in the log. The dialog will not save anything else here, such as an address with `http://`, a port or a space in it, because a typing slip would point every Shelly's webhooks at the wrong place. If you change it, every Shelly's webhooks are pointed at the new address a moment after you click **Save**. |
 | **Discovery Subnets** | The first three numbers of your Shellys' addresses, such as `192.168.1`. Separate more than one with commas. Discovery tries every address from `.1` to `.254` in each. The dialog will not save without one, unless it is in the shared file described below. |
 | **HTTP Request Timeout** | How long to wait for a Shelly to answer: 2, 3, 5 or 10 seconds. 3 seconds to start with. |
-| **Shelly Username** and **Shelly Password** | Only needed if you have set a password on your Shellys. All of them must share the same one. While these are set, the live connection is not used. The plugin only sends them to an address one of your devices holds, and not while a different Shelly answers there. Discovery, and the check of a webhook's sender, never send them. So Discovery learns less about a Shelly with a password that is not yet a device: when it cannot tell whether such a Shelly is a relay or a blind, or what it is at all, it makes nothing and says in the log that the Shelly needs adding by hand with its address. From then on the plugin signs in to it. |
+| **Shelly Username** and **Shelly Password** | Only needed if you have set a password on your Shellys. This one is used for every Shelly that has no password of its own set in Indigo (see **Password for this Shelly** below). The username is `admin` when left blank, the only one a Shelly has. From 4.8.0 the live connection works with a password too. The plugin only sends them to an address one of your devices holds, and not while a different Shelly answers there. Discovery, and the check of a webhook's sender, never send them. So Discovery learns less about a Shelly with a password that is not yet a device: when it cannot tell whether such a Shelly is a relay or a blind, or what it is at all, it makes nothing and says in the log that the Shelly needs adding by hand with its address. From then on the plugin signs in to it. |
 | **Webhook Listener Port** | The port number on the Indigo Mac that your Shellys call, 8178 to start with, or any whole number from 1 to 65535. A number below 1024 can clash with a service macOS runs itself, so pick one above it if you can. Left blank, it is 8178. Only change it if something else on the Mac already uses 8178. After changing it, restart the plugin with **Plugins → Shelly Direct → Reload**, and your Shellys are pointed at the new number by themselves. My Shelly Gen 1 plugin uses 8179, so the two can run together. |
 | **Live Connection to Each Shelly** | Ticked, the plugin keeps a connection open to each Shelly and every change arrives the moment it happens, with checks slowed to every five minutes. Unticked, it uses checks and webhooks only. It is ticked to start with. See [The live connection](live-connection.md). |
 | **Check Webhook Sender** | Ticked, a webhook is only accepted from the Shelly it names. Untick it only if a router between Indigo and your Shellys changes their addresses on the way. It is ticked to start with. |
@@ -30,7 +30,7 @@ Open these with **Plugins → Shelly Direct → Configure**. They apply to every
 
 If you run several of my plugins, you can keep the settings they share in one file instead of typing them into each plugin. The file is called `IndigoSecrets.py` and lives in `/Library/Application Support/Perceptive Automation/`.
 
-`IndigoSecrets_example.py` comes inside the plugin. It is a template that lists settings for several of my plugins, and this plugin reads only four of them: `INDIGO_SERVER_IP`, `SHELLY_DISCOVERY_SUBNETS`, `SHELLY_USERNAME` and `SHELLY_PASSWORD`. Ignore the rest. To use it:
+`IndigoSecrets_example.py` comes inside the plugin. It is a template that lists settings for several of my plugins, and this plugin reads only five of them: `INDIGO_SERVER_IP`, `SHELLY_DISCOVERY_SUBNETS`, `SHELLY_USERNAME`, `SHELLY_PASSWORD` and `SHELLY_DEVICE_PASSWORDS`. Ignore the rest. To use it:
 
 1. In the Finder, right-click `ShellyDirect.indigoPlugin` and choose **Show Package Contents**, then open **Contents → Server Plugin**.
 2. Copy `IndigoSecrets_example.py` to `/Library/Application Support/Perceptive Automation/` and rename it `IndigoSecrets.py`. If you already have an `IndigoSecrets.py` from another of my plugins, add the lines below to it instead.
@@ -41,6 +41,7 @@ INDIGO_SERVER_IP         = "192.168.1.5"   # the Mac that runs Indigo
 SHELLY_DISCOVERY_SUBNETS = "192.168.1"     # comma-separate more than one
 SHELLY_USERNAME          = ""              # only if your Shellys have a password
 SHELLY_PASSWORD          = ""
+SHELLY_DEVICE_PASSWORDS  = {}              # a Shelly's own password, by MAC: {"AABBCC112233": "..."}
 ```
 
 Whatever the file holds is used, whatever the Configure dialog says. Anything the file leaves blank is taken from the dialog. The plugin reads the file when it starts, so restart the plugin after you change it.
@@ -52,6 +53,7 @@ Open these by double-clicking a Shelly device in Indigo. Which of them you see d
 | Setting | On | What it does |
 |---|---|---|
 | **IP Address** | Every mains Shelly | The Shelly's network address. It must be a real address, and no other Shelly device can use it for the same output. |
+| **Password for this Shelly** | Every Shelly except BLU devices | Only for a Shelly whose password differs from the plugin's **Shelly Password**. Blank uses the plugin's. A password for this Shelly's MAC in `SHELLY_DEVICE_PASSWORDS` in `IndigoSecrets.py` comes first. The field hides what you type, but Indigo stores it as plain text in its database, so `IndigoSecrets.py` is the better place if that matters to you. It is only sent to this device's address. |
 | **Gateway IP Address** | BLU devices | The address of the mains Shelly the BLU device is paired with. See [BLU buttons and sensors](blu-devices.md). |
 | **BTHome Device ID** | BLU devices | The number the gateway knows the BLU device by, such as 200. |
 | **Channel** | Relay, dimmer | Which output of the Shelly this device controls. Use 0 for a Shelly with only one. |

@@ -51,7 +51,7 @@ Neither the live connection nor the webhooks are reaching Indigo, so the change 
 - Run **Plugins → Shelly Direct → Test Shelly Connection** and read what it says about the webhook listener.
 - Check nothing between your Shellys and the Indigo Mac, such as a firewall, blocks port 8178.
 - Run **Plugins → Shelly Direct → Reconfigure Webhooks (All Devices)**.
-- Choose **Show Plugin Info** and look at the **Live Connections** line. If it says none are up, check **Live Connection to Each Shelly** is ticked, and remember it is not used while **Shelly Username** and **Shelly Password** are set.
+- Choose **Show Plugin Info** and look at the **Live Connections** line. If it says none are up, check **Live Connection to Each Shelly** is ticked. A Shelly with a password needs that password set in Indigo, in the device's **Password for this Shelly** field or the plugin's **Shelly Password**; the Event Log says so once if it is missing or refused.
 
 ## wsConnected says false on every Shelly
 
@@ -59,7 +59,7 @@ That is correct, and nothing is wrong. `wsConnected` says whether the Shelly has
 
 ## Live Connection to Indigo says not connected
 
-- If every device says so, check **Live Connection to Each Shelly** is ticked in **Plugins → Shelly Direct → Configure**, and that **Shelly Username** and **Shelly Password** are blank. The connection is not used while they are set.
+- If every device says so, check **Live Connection to Each Shelly** is ticked in **Plugins → Shelly Direct → Configure**. If your Shellys have a password, look in the Event Log for a line saying a Shelly refused the password or asked for one.
 - If one device says so, check its **Device Online** state. A Shelly that is switched off at the wall or has lost its Wi-Fi has no connection, and the plugin reconnects by itself when it comes back, within two minutes.
 - Just after the plugin starts, every device says not connected for a few seconds until its connection is up.
 

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import types
 
 import pytest
@@ -271,9 +272,14 @@ def test_link_live_for_reads_the_devices_address(plugin_mod):
     assert plugin_mod.Plugin._link_live_for(host, FakeDev(2, "Other", ip="192.168.1.99")) is False
 
 
-def test_no_links_while_authentication_is_on(plugin_mod):
-    host = types.SimpleNamespace(live_connection=True, shelly_user="admin")
-    assert plugin_mod.Plugin._link_capable(host) is False
+def test_links_run_while_a_shelly_password_is_set(plugin_mod, monkeypatch):
+    # v4.8.0: the link answers the Shelly's challenge, so a password no longer
+    # switches it off (it did from 4.0.0 to 4.7.x).
+    for name in ("websockets", "websockets.sync", "websockets.sync.client"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    host = types.SimpleNamespace(live_connection=True, shelly_user="admin",
+                                 shelly_pass="secret", _websockets_too_old=None)
+    assert plugin_mod.Plugin._link_capable(host) is True
 
 
 @pytest.mark.parametrize("pref", [False])
@@ -303,7 +309,8 @@ def test_links_are_started_and_stopped_to_match_the_devices(plugin_mod, monkeypa
     old = StubLink(None, "192.168.1.77")
     host = types.SimpleNamespace(_links={"192.168.1.77": old}, _https_hosts=set(),
                                  live_connection=True, shelly_user="",
-                                 _dup_ids_cached=lambda: set(), _link_warned=set())
+                                 _dup_ids_cached=lambda: set(), _link_warned=set(),
+                                 _link_held_off=lambda ip: False)
     host._link_capable = plugin_mod.Plugin._link_capable.__get__(host)
     host._link_warned_import = plugin_mod.Plugin._link_warned_import.__get__(host)
     plugin_mod.Plugin._manage_links(host)

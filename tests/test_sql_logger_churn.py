@@ -65,3 +65,17 @@ def test_start_comm_calls_it(plugin_mod):
         l[4:] if l.startswith("    ") else l for l in src.splitlines())))
         if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "_keep_churn_out_of_sql_logger"]
     assert calls, "deviceStartComm no longer applies the SQL Logger ignore list"
+
+
+def test_a_power_meter_also_keeps_mains_frequency_out(plugin_mod):
+    # v4.8.0: frequencyHz moves by a hundredth of a hertz on nearly every poll.
+    p = _plugin(plugin_mod)
+    dev = FakeDev()
+    dev.deviceTypeId = "shellyPM"
+    p._keep_churn_out_of_sql_logger(dev)
+    assert dev.sharedProps["sqlLoggerIgnoreStates"] == \
+        "countsOnTime, sysUptime, wifiRssi, frequencyHz"
+    relay = FakeDev()
+    relay.deviceTypeId = "shellyRelay"
+    p._keep_churn_out_of_sql_logger(relay)
+    assert "frequencyHz" not in relay.sharedProps["sqlLoggerIgnoreStates"]

@@ -151,11 +151,15 @@ DASHBOARDS_HIDDEN_SCENES = []  # e.g. ["Internal Reset", "folder:Maintenance"]
 # SHELLY_PASSWORD          — optional, only if your Shelly devices have auth
 # SHELLY_DISCOVERY_SUBNETS — first three octets, comma-separated for multiple
 #                            subnets (e.g. "192.168.1" or "192.168.1, 10.0.1")
+# SHELLY_DEVICE_PASSWORDS  — optional (4.8.0), a Shelly's own password where it
+#                            differs from SHELLY_PASSWORD, keyed by its MAC
+#                            (e.g. {"AABBCC112233": "its password"})
 # ============================
 INDIGO_SERVER_IP         = ""
 SHELLY_USERNAME          = ""
 SHELLY_PASSWORD          = ""
 SHELLY_DISCOVERY_SUBNETS = ""
+SHELLY_DEVICE_PASSWORDS  = {}
 
 # ============================
 # Sigenergy Inverter (Modbus TCP)

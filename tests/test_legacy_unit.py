@@ -147,7 +147,7 @@ class TestConstants(unittest.TestCase):
     def test_app_info_type_ids_known(self):
         known = {"shellyRelay", "shellyUni", "shellyCover", "shellyDimmer",
                  "shellyRGBW", "shellyEM", "shellyI4", "shellyHT",
-                 "shellySmoke", "shellyFlood"}
+                 "shellySmoke", "shellyFlood", "shellyPM"}
         for key, (_, _, type_id, _) in APP_INFO.items():
             self.assertIn(type_id, known, f"{key}: unknown type_id '{type_id}'")
 

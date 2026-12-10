@@ -35,7 +35,7 @@ Open **Plugins → Shelly Direct → Configure** and fill in two things:
 
 Leave everything else as it is to start with, and click **Save**. Every setting is explained on the [Settings](settings.md) page.
 
-If your Shellys have a password set on them, fill in **Shelly Username** and **Shelly Password** as well. All your Shellys must share the same one.
+If your Shellys have a password set on them, fill in **Shelly Password** as well (the username is `admin`). A Shelly with a different password takes its own in its device settings.
 
 ## 3. Find your Shellys
 

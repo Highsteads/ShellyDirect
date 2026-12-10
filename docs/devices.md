@@ -15,7 +15,7 @@ A relay, blind, dimmer, RGBW or energy meter also has a **Shelly Reports a Fault
 
 ## Live Connection to Indigo
 
-Every mains Shelly device — relays and plugs, the Uni, covers, dimmers, the RGBW, the i4 and energy meters — has a **Live Connection to Indigo** state, called `liveConnection` in scripts. It is true while the plugin's [live connection](live-connection.md) to that Shelly is up, and false when it is not. In the device's state list it reads **connected** or **not connected**.
+Every mains Shelly device — relays and plugs, the Uni, covers, dimmers, the RGBW, the i4, energy meters and power meters — has a **Live Connection to Indigo** state, called `liveConnection` in scripts. It is true while the plugin's [live connection](live-connection.md) to that Shelly is up, and false when it is not. In the device's state list it reads **connected** or **not connected**.
 
 | The device is | Live Connection to Indigo |
 |---|---|
@@ -23,7 +23,8 @@ Every mains Shelly device — relays and plugs, the Uni, covers, dimmers, the RG
 | A mains Shelly that is off the network, or whose connection has dropped | False, until the plugin has reconnected |
 | One output of a Shelly with several | The same as its other outputs: they share one connection |
 | Disabled in Indigo | False. A device that was already disabled when you updated to 4.5.0 gains the state the first time you enable it |
-| Any mains Shelly while **Live Connection to Each Shelly** is unticked, or while a Shelly username and password are set | False, because the plugin does not use the connection then |
+| Any mains Shelly while **Live Connection to Each Shelly** is unticked | False, because the plugin does not use the connection then |
+| A Shelly whose password is not set in Indigo, or was refused | False. The Event Log says so once, and the connection is tried again when the password is changed, or after an hour |
 | An H&T, Smoke or Flood sensor | Does not have the state. Battery sensors sleep and never hold a connection |
 | A BLU button or BLU sensor | Does not have the state. It reaches Indigo through another Shelly, and that Shelly's own device shows the connection |
 
@@ -43,6 +44,7 @@ Discovery picks the kind for you. This table is for adding a Shelly by hand, or 
 | **Shelly Dimmer** | Plus 0-10V Dimmer, Plus Wall Dimmer, Dimmer Gen 3 and Gen 4, Dimmer 0/1-10V PM Gen 3 and Gen 4, and the Pro Dimmer 1PM and 2PM (one device per output) |
 | **Shelly RGBW** | Plus RGBW PM |
 | **Shelly Energy Meter** | Pro EM and EM Gen 3 (one device per clamp), Pro 3EM, Pro 3EM-400 and 3EM Gen 3 |
+| **Shelly Power Meter** | Plus PM Mini, PM Mini Gen 3, Plug PM Gen 3 (built from the documents, not yet proven) |
 | **Shelly Plus Uni** | Plus Uni |
 | **Shelly Plus i4** | Plus i4, Plus i4 DC, i4 Gen 3 |
 | **Shelly H&T Sensor** | Plus H&T, H&T Gen 3 |
@@ -55,6 +57,8 @@ Discovery picks the kind for you. This table is for adding a Shelly by hand, or 
 A newer model that is not in the list still works. Discovery asks the Shelly what it has — switches, lights, a cover, meters or inputs — and creates the matching kind of device.
 
 The plugin talks to the energy meters, the RGBW and the three battery sensors the way Shelly's own documentation describes, but I do not have any of them here to test against.
+
+The **Shelly Power Meter** is built from the documents and not yet proven on a real one. When you create one, the Event Log says so once and asks you to report on the plugin's GitHub page whether it works.
 
 ## Shelly Relay
 
@@ -141,6 +145,21 @@ Its **Channel** setting is 0 for a 3-phase meter and for the first clamp. A Pro 
 | **Energy Today Date** | The day **Energy Today (kWh)** belongs to. It is kept, with the figure, while the meter is offline, as on a relay. |
 
 Tick **3-Phase Meter** for a Pro 3EM or 3EM Gen 3, and all three phases are shown on one device. On a single-phase meter such as the Pro EM, each clamp is its own device and its readings are in the Phase A states.
+
+## Shelly Power Meter
+
+From 4.8.0. A small meter with no relay, such as the Plus PM Mini, the PM Mini Gen 3 or the Plug PM Gen 3, which measures what goes through it and cannot switch it. The device list shows the power in watts. Built from Shelly's documents and a recorded PM Mini Gen 3 reply, not yet proven on a real one.
+
+| Shown as | What it means |
+|---|---|
+| **Sensor value** | The power, in watts. A trigger can watch it. |
+| **Voltage (V)** and **Current (A)** | The mains voltage and the current through the meter. |
+| **Apparent Power (VA)** and **Power Factor** | Shown only if the Shelly reports them. Not every model does. |
+| **Mains Frequency (Hz)** | The mains frequency. It moves on nearly every reading, so the plugin keeps it out of SQL Logger's history. |
+| **Energy Today (kWh)**, **Energy This Month (kWh)** and **Energy Today Date** | As on a relay, from the Shelly's own energy count. |
+| **Energy Returned, Lifetime (kWh)** | Energy that has gone back the other way through the meter, such as from solar panels, since the Shelly was new. |
+| **Meter Alarm Limits Passed** | Any alarm limit you set on the Shelly itself that a reading has passed, in words, such as "power above its alarm level". Blank when none. |
+| **Shelly Reports a Fault** | The Shelly's own faults, such as "voltage beyond what it can measure". Blank when none. |
 
 ## Shelly Plus Uni
 

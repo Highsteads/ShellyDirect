@@ -967,7 +967,7 @@ def _dialogs():
 
 def test_the_types_never_shown_red_are_the_bluetooth_buttons_and_remotes(plugin_mod):
     assert set(NEVER_RED) == set(plugin_mod.BLU_TYPES)
-    assert set(NEVER_RED) < set(EVERY_TYPE) and len(RED_TYPES) == 11
+    assert set(NEVER_RED) < set(EVERY_TYPE) and len(RED_TYPES) == 12
 
 
 def test_every_type_that_can_show_unreachable_has_the_box_and_no_other_has(

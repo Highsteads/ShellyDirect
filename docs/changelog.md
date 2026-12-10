@@ -7,6 +7,16 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.8.0 — 10 December 2026
+
+**A new kind of device, the Shelly Power Meter.** It is for the small Shellys that measure power and cannot switch, such as the Plus PM Mini, the PM Mini Gen 3 and the Plug PM Gen 3. It shows the power, voltage, current, mains frequency, energy today and this month, energy returned, and any alarm limits or faults the Shelly reports, and it uses the live connection. Discovery creates one for each meter. I built it from Shelly's documents and a recorded PM Mini Gen 3 reply, as I have none here, so the Event Log says so once when you create one and asks how it goes.
+
+**The live connection now works with a Shelly that has a password.** Before, setting a password in the plugin switched the live connection off for every Shelly. The plugin now answers the Shelly's own request for the password, in the way Shelly's documents describe, so the password itself never goes over the network. If a Shelly refuses the password, or wants one and none is set, the Event Log says so once and the Shelly is checked at its normal pace, and the connection is tried again when the password changes, or after an hour. Not yet proven on a real Shelly with a password.
+
+**A Shelly can have its own password.** Each device has a new **Password for this Shelly** field, for a Shelly whose password differs from the plugin's. A password in `IndigoSecrets.py` under `SHELLY_DEVICE_PASSWORDS`, by the Shelly's MAC, comes first. It is only ever sent to that device's address. The username is `admin` when left blank, the only one a Shelly has. **Show Plugin Info** now says which passwords are set, never what they are.
+
+**The energy history export no longer stops at a damaged row.** A hand-edited energy file holding a row that is not a proper entry is skipped, and the Event Log says how many rows were left out.
+
 ## 4.7.7 — 10 December 2026
 
 A hand-edited energy file could hold, as a device's history, something other than a list. At midnight that stopped the new day starting for that device, and the history export stopped at it. Such a history is now left as it is: no row is added or exported for that device, and its day starts again as usual. Nothing new is sent to a Shelly.

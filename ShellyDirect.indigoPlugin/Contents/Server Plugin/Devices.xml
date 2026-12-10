@@ -30,6 +30,12 @@
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
 				<Label>Local IP address of the Shelly device (e.g. 192.168.1.10)</Label>
 			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
+			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="channel_id" type="menu" defaultValue="0">
 				<Label>Channel:</Label>
@@ -264,6 +270,12 @@
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
 				<Label>Local IP address of the Shelly Plus Uni (e.g. 192.168.1.20)</Label>
 			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
+			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="mirror_to_variable" type="checkbox" defaultValue="false">
 				<Label>Mirror States to Variables:</Label>
@@ -373,6 +385,12 @@
 			</Field>
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
 				<Label>Local IP address of the Shelly device configured in cover mode (e.g. 192.168.1.30)</Label>
+			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
 			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="channel_id" type="menu" defaultValue="0">
@@ -510,6 +528,12 @@
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
 				<Label>Local IP address of the Shelly dimmer (e.g. 192.168.1.40)</Label>
 			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
+			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="channel_id" type="menu" defaultValue="0">
 				<Label>Channel:</Label>
@@ -626,6 +650,12 @@
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
 				<Label>IP address of this sensor. The plugin will configure webhooks automatically when the device is reachable.</Label>
 			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
+			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="mirror_to_variable" type="checkbox" defaultValue="false">
 				<Label>Mirror States to Variables:</Label>
@@ -693,6 +723,12 @@
 			</Field>
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
 				<Label>Local IP address of the Shelly Plus i4 (e.g. 192.168.1.50)</Label>
+			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
 			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="mirror_to_variable" type="checkbox" defaultValue="false">
@@ -797,6 +833,12 @@
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
 				<Label>IP address of this sensor. Webhooks configured automatically when reachable.</Label>
 			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
+			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="mirror_to_variable" type="checkbox" defaultValue="false">
 				<Label>Mirror States to Variables:</Label>
@@ -850,6 +892,12 @@
 			</Field>
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
 				<Label>IP address of this sensor. Webhooks configured automatically when reachable.</Label>
+			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
 			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="mirror_to_variable" type="checkbox" defaultValue="false">
@@ -905,6 +953,12 @@
 			</Field>
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
 				<Label>Local IP address of the Shelly energy meter (e.g. 192.168.1.60)</Label>
+			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
 			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="channel_id" type="menu" defaultValue="0">
@@ -1030,6 +1084,171 @@
 				<ValueType>String</ValueType>
 				<TriggerLabel>Energy Today Date</TriggerLabel>
 				<ControlPageLabel>Energy Date</ControlPageLabel>
+			</State>
+
+			<!-- v4.5.0: Indigo's own websocket to this Shelly. Not wsConnected,
+			     which is the Shelly's outbound websocket to a server of its own. -->
+			<State id="liveConnection">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Live Connection to Indigo</TriggerLabel>
+				<ControlPageLabel>Live Connection to Indigo</ControlPageLabel>
+			</State>
+			<!-- The Shelly's own errors (too hot, over its power limit ...) in
+			     words, blank when there are none. -->
+			<State id="deviceErrors">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Shelly Reports a Fault</TriggerLabel>
+				<ControlPageLabel>Shelly Fault</ControlPageLabel>
+			</State>
+			<State id="deviceOnline">
+				<ValueType>Boolean</ValueType>
+				<TriggerLabel>Device Online</TriggerLabel>
+				<ControlPageLabel>Online</ControlPageLabel>
+			</State>
+		</States>
+	</Device>
+
+	<!-- ============================================================
+	     shellyPM  -  Power meter with no relay (v4.8.0): Plus PM Mini,
+	     PM Mini Gen 3, Plug PM Gen 3. One PM1 component. Built from
+	     Shelly's documents, not yet proven on real hardware.
+	     ============================================================ -->
+	<Device type="sensor" id="shellyPM">
+		<Name>Shelly Power Meter</Name>
+		<ConfigUI>
+			<Field id="SupportsOnState" type="checkbox" defaultValue="false" hidden="true"/>
+			<Field id="SupportsSensorValue" type="checkbox" defaultValue="true" hidden="true"/>
+			<Field id="shelly_pick" type="menu" defaultValue="_none_">
+				<Label>Discovered Shelly:</Label>
+				<List class="self" method="getDiscoveredChannels" dynamicReload="true"/>
+				<CallbackMethod>discoveredChannelPicked</CallbackMethod>
+			</Field>
+			<Field id="shelly_pick_refresh" type="button">
+				<Label/>
+				<Title>Refresh Discovered Shellys</Title>
+				<CallbackMethod>refreshDiscoveredShellys</CallbackMethod>
+			</Field>
+			<Field id="hlpPick" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Shellys found on the network whose channel is not yet an Indigo device. Picking one fills in the address and channel below. You can still type the address yourself.</Label>
+			</Field>
+			<Field id="sepPick" type="separator"/>
+			<Field id="ip_address" type="textfield" defaultValue="">
+				<Label>IP Address:</Label>
+			</Field>
+			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Local IP address of the Shelly power meter (e.g. 192.168.1.61). For a meter with no relay: Plus PM Mini, PM Mini Gen 3, Plug PM Gen 3.</Label>
+			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
+			</Field>
+			<Field id="channel_id" type="textfield" defaultValue="0" hidden="true"/>
+			<Field id="hlpUnproven" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Built from Shelly's documents, not yet proven on a real one. A report on the plugin's GitHub page saying whether it works is welcome.</Label>
+			</Field>
+			<Field id="sep2" type="separator"/>
+			<Field id="mirror_to_variable" type="checkbox" defaultValue="false">
+				<Label>Mirror States to Variables:</Label>
+			</Field>
+			<Field id="hlpMirror" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Write key states to Indigo variables in the ShellyDirect folder.</Label>
+			</Field>
+			<Field id="sep3" type="separator"/>
+			<Field id="poll_interval" type="menu" defaultValue="30">
+				<Label>Poll Interval:</Label>
+				<List>
+					<Option value="10">Every 10 seconds</Option>
+					<Option value="30">Every 30 seconds (default)</Option>
+					<Option value="60">Every 60 seconds</Option>
+				</List>
+			</Field>
+			<Field id="detail_interval" type="menu" defaultValue="300">
+				<Label>Detail Sweep:</Label>
+				<List>
+					<Option value="0">Off</Option>
+					<Option value="120">Every 2 minutes</Option>
+					<Option value="300">Every 5 minutes (default)</Option>
+					<Option value="900">Every 15 minutes</Option>
+					<Option value="3600">Every hour</Option>
+				</List>
+			</Field>
+			<Field id="detail_note" type="label" fontSize="small">
+				<Label>Reads the device's own wifi signal, the AP it is associated with, its uptime and its cloud/MQTT links. Separate from the poll above because none of it changes second by second.</Label>
+			</Field>
+			<Field id="sepSuppress" type="separator"/>
+			<Field id="suppress_offline_alerts" type="checkbox" defaultValue="false">
+				<Label>Suppress Offline Alerts:</Label>
+			</Field>
+			<Field id="hlpSuppress" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Do not log warnings, fire offline triggers or show this device in red when it goes offline. Useful for a device that is switched off at the wall or at its isolator on purpose.</Label>
+			</Field>
+			<Field id="sepFw" type="separator"/>
+			<Field id="hold_firmware" type="checkbox" defaultValue="false">
+				<Label>Hold Firmware:</Label>
+			</Field>
+			<Field id="hlpHoldFw" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Never update this device's firmware from Indigo (the Update Firmware action and menu skip it).</Label>
+			</Field>
+		</ConfigUI>
+		<States>
+			<!-- The power in watts is the device's own value (sensorValue). -->
+			<State id="voltage">
+				<ValueType>Float</ValueType>
+				<TriggerLabel>Voltage (V)</TriggerLabel>
+				<ControlPageLabel>Voltage</ControlPageLabel>
+			</State>
+			<State id="current">
+				<ValueType>Float</ValueType>
+				<TriggerLabel>Current (A)</TriggerLabel>
+				<ControlPageLabel>Current</ControlPageLabel>
+			</State>
+			<State id="apparentPowerVA">
+				<ValueType>Float</ValueType>
+				<TriggerLabel>Apparent Power (VA)</TriggerLabel>
+				<ControlPageLabel>Apparent Power</ControlPageLabel>
+			</State>
+			<State id="powerFactor">
+				<ValueType>Float</ValueType>
+				<TriggerLabel>Power Factor</TriggerLabel>
+				<ControlPageLabel>Power Factor</ControlPageLabel>
+			</State>
+			<State id="frequencyHz">
+				<ValueType>Float</ValueType>
+				<TriggerLabel>Mains Frequency (Hz)</TriggerLabel>
+				<ControlPageLabel>Frequency</ControlPageLabel>
+			</State>
+			<State id="energyKwhToday">
+				<ValueType>Float</ValueType>
+				<TriggerLabel>Energy Today (kWh)</TriggerLabel>
+				<ControlPageLabel>Today kWh</ControlPageLabel>
+			</State>
+			<State id="energyKwhMonth">
+				<ValueType>Float</ValueType>
+				<TriggerLabel>Energy This Month (kWh)</TriggerLabel>
+				<ControlPageLabel>Month kWh</ControlPageLabel>
+			</State>
+			<!-- The local day energyKwhToday belongs to, YYYY-MM-DD. An offline
+			     device keeps its last figure and that figure's date. -->
+			<State id="energyDate">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Energy Today Date</TriggerLabel>
+				<ControlPageLabel>Energy Date</ControlPageLabel>
+			</State>
+
+			<!-- Lifetime energy sent back through the meter (Shelly's ret_aenergy). -->
+			<State id="energyReturnedKwh">
+				<ValueType>Float</ValueType>
+				<TriggerLabel>Energy Returned, Lifetime (kWh)</TriggerLabel>
+				<ControlPageLabel>Returned kWh</ControlPageLabel>
+			</State>
+			<!-- The alarm limits set on the Shelly that a reading has passed, in
+			     words, blank when none. -->
+			<State id="meterAlarms">
+				<ValueType>String</ValueType>
+				<TriggerLabel>Meter Alarm Limits Passed</TriggerLabel>
+				<ControlPageLabel>Meter Alarms</ControlPageLabel>
 			</State>
 
 			<!-- v4.5.0: Indigo's own websocket to this Shelly. Not wsConnected,
@@ -1186,6 +1405,12 @@
 			</Field>
 			<Field id="hlpIp" type="label" fontSize="mini" alignWithControl="true">
 				<Label>Local IP address of the Shelly RGBW PM (e.g. 192.168.1.70)</Label>
+			</Field>
+			<Field id="device_password" type="textfield" secure="true" defaultValue="">
+				<Label>Password for this Shelly:</Label>
+			</Field>
+			<Field id="hlpDevicePassword" type="label" fontSize="mini" alignWithControl="true">
+				<Label>Only if this Shelly has its own password. Leave blank to use the plugin's (Plugins, ShellyDirect, Configure), or none. A password in IndigoSecrets.SHELLY_DEVICE_PASSWORDS for this Shelly's MAC comes first. Used for polling and the live connection, and only ever sent to this address.</Label>
 			</Field>
 			<Field id="sep1" type="separator"/>
 			<Field id="mirror_to_variable" type="checkbox" defaultValue="false">

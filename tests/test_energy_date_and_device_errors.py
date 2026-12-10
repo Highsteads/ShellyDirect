@@ -463,8 +463,9 @@ def test_the_two_states_are_declared_where_they_are_written():
     dated  = {t for t, s in states.items() if "energyDate" in s}
     errors = {t for t, s in states.items() if "deviceErrors" in s}
     assert dated == {t for t, s in states.items() if "energyKwhToday" in s} == \
-        {"shellyRelay", "shellyEM"}
-    assert errors == {"shellyRelay", "shellyCover", "shellyDimmer", "shellyRGBW", "shellyEM"}
+        {"shellyRelay", "shellyEM", "shellyPM"}
+    assert errors == {"shellyRelay", "shellyCover", "shellyDimmer", "shellyRGBW", "shellyEM",
+                      "shellyPM"}
     for t in dated:
         assert states[t]["energyDate"] == "String"
     for t in errors:

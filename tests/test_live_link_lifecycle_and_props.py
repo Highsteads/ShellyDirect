@@ -248,10 +248,15 @@ def test_a_new_enough_websockets_says_nothing(plugin_mod, monkeypatch, version):
     assert lines == [] and host._websockets_too_old is None
 
 
-@pytest.mark.parametrize("live, user", [(False, ""), (True, "admin")])
-def test_no_warning_when_the_live_connection_is_not_used(plugin_mod, monkeypatch, live, user):
-    host, lines = _ws_host(plugin_mod, monkeypatch, "13.0", live=live, user=user)
+def test_no_warning_when_the_live_connection_is_not_used(plugin_mod, monkeypatch):
+    host, lines = _ws_host(plugin_mod, monkeypatch, "13.0", live=False)
     assert plugin_mod.Plugin._check_websockets_version(host) is None and lines == []
+
+
+def test_a_shelly_password_no_longer_hides_an_old_websockets(plugin_mod, monkeypatch):
+    # v4.8.0: links run with a password set, so an old websockets matters then too.
+    host, lines = _ws_host(plugin_mod, monkeypatch, "13.0", live=True, user="admin")
+    assert plugin_mod.Plugin._check_websockets_version(host) == "13.0" and len(lines) == 1
 
 
 def test_an_old_websockets_is_not_also_called_missing(plugin_mod, monkeypatch):

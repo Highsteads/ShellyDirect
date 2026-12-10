@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.7.7 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.8.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -23,6 +23,7 @@ This plugin lets [Indigo](https://www.indigodomo.com) control the newer Shelly d
 - **Keeps safety settings on the plug itself,** such as turning off after so many minutes or cutting the power above a set load, so they keep working when Indigo is down.
 - **Updates your Shellys' firmware** from Indigo, one at a time, leaving alone any you have told it to hold.
 - **Knows each Shelly by the number it was made with,** so if your router gives a Shelly a new address the plugin finds it again, and never records one Shelly's readings against another.
+- **Works with Shellys that have a password,** live connection included, and a Shelly can have a password of its own.
 - **Keeps the log tidy.** When several Shellys drop off the network together, you get one line saying so rather than a warning for each.
 
 ## Which Shellys it works with
@@ -33,6 +34,7 @@ This plugin lets [Indigo](https://www.indigodomo.com) control the newer Shelly d
 | **Shelly Cover / Roller** | A two-output Shelly set up to drive a blind, shutter or gate |
 | **Shelly Dimmer** and **Shelly RGBW** | The Plus, Gen 3 and Gen 4 dimmers, the Pro Dimmer, and the Plus RGBW PM |
 | **Shelly Energy Meter** | Pro EM, EM Gen 3, Pro 3EM, Pro 3EM-400, 3EM Gen 3 |
+| **Shelly Power Meter** | Plus PM Mini, PM Mini Gen 3, Plug PM Gen 3 (built from the documents, not yet proven) |
 | **Shelly Plus Uni** and **Shelly Plus i4** | The Plus Uni, and the Plus i4, i4 DC and i4 Gen 3 |
 | **Shelly H&T Sensor**, **Shelly Smoke Detector**, **Shelly Flood Sensor** | Plus H&T and H&T Gen 3, Plus Smoke, Flood Gen 4 |
 | **Shelly BLU Button**, **BLU RC Button 4** and **BLU Sensor** | Shelly BLU buttons and sensors, through a mains Shelly nearby |
@@ -56,6 +58,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.8.0** — A new **Shelly Power Meter** device for the Plus PM Mini, PM Mini Gen 3 and Plug PM Gen 3, built from Shelly's documents and not yet proven on a real one. The live connection now works with a Shelly that has a password, and a Shelly can have its own password in its device settings. The energy history export skips a damaged row instead of stopping.
 
 **v4.7.7** — A hand-edited energy file holding a history that is not a list could stop that device's midnight reset and the history export. Such a history is now left alone.
 

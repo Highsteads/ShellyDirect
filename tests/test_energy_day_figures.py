@@ -883,3 +883,28 @@ def test_a_good_file_is_not_marked_unsaved_on_load(plugin_mod, monkeypatch, tmp_
     p = make_plugin(plugin_mod, monkeypatch, path=path)
     p._load_energy_data()
     assert not p._energy_dirty
+
+
+# -- a history list holding a row that is not a table (v4.7.8) -----------------
+
+BAD_ROWS = [None, 5, True, "text", [1, 2], {"date": "2026-12-08", "kwh": "lots"},
+            {"date": "2026-12-08", "kwh": float("nan")},
+            {"date": "2026-12-08", "kwh": True},
+            {"date": "2026-12-08", "kwh": 10 ** 400}]
+
+
+@pytest.mark.parametrize("bad", BAD_ROWS)
+def test_the_export_skips_a_history_row_that_cannot_be_read(
+        plugin_mod, monkeypatch, lines, tmp_path, bad):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    p = make_plugin(plugin_mod, monkeypatch)
+    p.energy_data = {"1": {"history": [bad, {"date": "2026-12-09", "kwh": 2.25}]},
+                     "2": {"history": [{"date": "2026-12-09", "kwh": 1.5}]}}
+    p.menuExportEnergyHistory()
+    (out,) = (tmp_path / "Documents" / "Indigo" / "ShellyDirect").iterdir()
+    rows = out.read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 3
+    assert rows[1].endswith(",2.25") and rows[2].endswith(",1.5")
+    text = " ".join(str(line) for line in lines)
+    assert "failed" not in text
+    assert "one row could not be read" in text

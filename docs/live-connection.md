@@ -28,9 +28,15 @@ It is on to start with. There is nothing to set up.
 
 ## Which Shellys use it
 
-Every mains Shelly in the plugin uses it: relays and plugs, the Uni, covers, dimmers, the RGBW, the i4 and energy meters. The battery sensors sleep, so they do not, and nor do BLU buttons and sensors, which reach Indigo through another Shelly.
+Every mains Shelly in the plugin uses it: relays and plugs, the Uni, covers, dimmers, the RGBW, the i4, energy meters and power meters. The battery sensors sleep, so they do not, and nor do BLU buttons and sensors, which reach Indigo through another Shelly.
 
-The connection is **not used when Shelly Username and Password are set** in the plugin's settings. Those installs are checked and use webhooks exactly as before version 4.0.
+## Shellys with a password
+
+From 4.8.0 the connection works with a Shelly that has a password set. The Shelly asks for it when the connection opens, and the plugin answers in the way Shelly's documentation describes, so the password itself is never sent, only proof of it. Before 4.8.0 the connection was switched off for every Shelly whenever a password was set in the plugin. Built from Shelly's documents, not yet proven on a real Shelly with a password.
+
+- The password is the one set in the device's own **Password for this Shelly** field, or for its MAC address in `IndigoSecrets.py`, or else the plugin's **Shelly Password**.
+- It is only ever given to the address one of your devices holds. If the Shelly that asks names a different Shelly than the one the plugin expects there, the plugin does not answer.
+- If the Shelly refuses the password, or asks for one and none is set, the Event Log says so once, the connection stays off and the Shelly is checked at its normal pace. The connection is tried again as soon as the password is changed in Indigo, or after an hour.
 
 ## Turning it off
 
