@@ -7,6 +7,10 @@ nav_order: 15
 
 The newest version is at the top.
 
+## 4.8.1 — 18 December 2026
+
+A patch with comments only. Five functions that list the plugin's devices by address or MAC, and differ on disabled devices and Bluetooth devices, now say why in the code. Nothing the plugin does changes.
+
 ## 4.8.0 — 10 December 2026
 
 **A new kind of device, the Shelly Power Meter.** It is for the small Shellys that measure power and cannot switch, such as the Plus PM Mini, the PM Mini Gen 3 and the Plug PM Gen 3. It shows the power, voltage, current, mains frequency, energy today and this month, energy returned, and any alarm limits or faults the Shelly reports, and it uses the live connection. Discovery creates one for each meter. I built it from Shelly's documents and a recorded PM Mini Gen 3 reply, as I have none here, so the Event Log says so once when you create one and asks how it goes.

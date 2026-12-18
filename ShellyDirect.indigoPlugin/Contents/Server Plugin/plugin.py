@@ -3,9 +3,9 @@
 # Filename:    plugin.py
 # Description: Shelly Gen 2/3/4 direct-to-Indigo control plugin
 #              Relay, Cover, Dimmer, RGBW, Energy Meter, Power Meter, Sensors
-# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1, 4.8.0); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1, 4.7.4, 4.7.5, 4.7.7); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
-# Date:        10-12-2026
-# Version:     4.8.0
+# Author:      CliveS & Claude Opus 5; Claude Opus 5.5 (3.18.4 - 4.3.2, 4.3.4, 4.3.6, 4.6.0, 4.6.1, 4.8.0); Claude Sonnet 5.5 (4.3.3, 4.3.5, 4.4.1, 4.7.4, 4.7.5, 4.7.7, 4.8.1); Claude Fable 5.2 (4.5.0 - 4.5.2, 4.5.4, 4.5.5, 4.5.6, 4.5.7, 4.5.8, 4.5.9, 4.5.10, 4.5.11, 4.5.12, 4.5.13, 4.5.14, 4.6.1, 4.6.2, 4.6.3, 4.7.0, 4.7.1, 4.7.2, 4.7.3)
+# Date:        18-12-2026 18:10
+# Version:     4.8.1
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -6804,7 +6804,11 @@ class Plugin(indigo.PluginBase):
         """The device whose MAC vouches for this one's address: the device
         itself, or for a Bluetooth device the gateway's own record at the same
         address. None for a Bluetooth device whose gateway has no device here,
-        which leaves nothing to check."""
+        which leaves nothing to check.
+
+        Skips disabled devices and, as it wants the gateway's own device,
+        every Bluetooth child. _mac_held_elsewhere skips the same two kinds;
+        _bound_walk skips only disabled ones, as it needs a child's address."""
         if dev.deviceTypeId not in GATEWAY_CHILD_TYPES:
             return dev
         ip = dev.pluginProps.get("ip_address", "").strip()
@@ -6977,7 +6981,11 @@ class Plugin(indigo.PluginBase):
     def _mac_held_elsewhere(self, dev, mac):
         """The name of another enabled device that already has this MAC
         stored, or "". A channel of the same Shelly (same address, different
-        channel) shares the MAC by right and does not count."""
+        channel) shares the MAC by right and does not count.
+
+        Skips disabled devices and Bluetooth children (a child learns no MAC
+        of its own, see _learn_mac), as _identity_record_for does. _bound_walk
+        keeps the children because it needs their address, not a MAC."""
         mac  = normalise_mac(mac)
         ip   = dev.pluginProps.get("ip_address", "").strip()
         chan = str(dev.pluginProps.get("channel_id", "0") or "0").strip()
@@ -7367,7 +7375,12 @@ class Plugin(indigo.PluginBase):
 
     def _box_devices(self, ip):
         """Every Indigo device that is a channel of the Shelly at this address.
-        BLU devices store their gateway's address and are no part of it."""
+        BLU devices store their gateway's address and are no part of it.
+
+        Disabled devices are kept on purpose: the Shelly is shared, so a
+        disabled channel's Hold Firmware and Lock Off still count (the two
+        callers, _firmware_held and the Lock Off check). _link_devices is the
+        list of enabled, configured mains devices the live link uses."""
         if not ip:
             return []
         return [d for d in indigo.devices.iter("self")
@@ -8153,7 +8166,11 @@ class Plugin(indigo.PluginBase):
         return found
 
     def _link_devices(self, ip):
-        """This plugin's enabled mains devices at one address (channels share it)."""
+        """This plugin's enabled mains devices at one address (channels share it).
+
+        Enabled and configured only, because a link serves devices that are
+        running. _box_devices lists every channel, disabled ones too, for
+        settings that belong to the whole Shelly (Hold Firmware, Lock Off)."""
         return [d for d in indigo.devices.iter("self")
                 if d.enabled and d.configured
                 and d.deviceTypeId in LINK_COMPONENTS
@@ -9690,7 +9707,11 @@ class Plugin(indigo.PluginBase):
     def _bound_walk(self):
         """(bound addresses, {address: that Shelly's own password}), kept for
         BOUND_SET_SECS. Where two devices share an address (channels of one
-        Shelly) and both have a password, the lowest device id's is used."""
+        Shelly) and both have a password, the lowest device id's is used.
+
+        Skips disabled devices but keeps Bluetooth children: each stores its
+        gateway's address, which counts as bound. _mac_held_elsewhere and
+        _identity_record_for leave the children out, as they need a MAC."""
         now  = time.time()
         held = getattr(self, "_bound_cache", None)
         if held is not None and 0 <= (now - held[0]) < BOUND_SET_SECS:

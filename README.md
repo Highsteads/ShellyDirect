@@ -2,7 +2,7 @@
 
 **Control and watch the Shelly Plus, Pro, Gen 3 and Gen 4 range from Indigo, straight over your home network.**
 
-**Version:** 4.8.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
+**Version:** 4.8.1 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later
 
 **[Read the full guide](https://highsteads.github.io/ShellyDirect/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -58,6 +58,8 @@ For the older Gen 1 Shellys, such as the original Shelly 1, use my other plugin,
 Battery sensors sleep, so discovery usually misses them. Add those by hand with **New Device**. The [full guide](https://highsteads.github.io/ShellyDirect/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v4.8.1** — A patch with comments in the code only. Five functions that look alike now say how they differ. Nothing the plugin does changes. The full list is in the changelog.
 
 **v4.8.0** — A new **Shelly Power Meter** device for the Plus PM Mini, PM Mini Gen 3 and Plug PM Gen 3, built from Shelly's documents and not yet proven on a real one. The live connection now works with a Shelly that has a password, and a Shelly can have its own password in its device settings. The energy history export skips a damaged row instead of stopping.
 
