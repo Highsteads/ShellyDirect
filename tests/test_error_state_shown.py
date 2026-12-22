@@ -9,7 +9,7 @@
 #              the only caller of setErrorStateOnServer and writes only when
 #              the error shown differs from the one wanted.
 #
-#              The fake device models Indigo's real rule (and Woad's): a state
+#              The fake device models Indigo's real rule, as measured: a state
 #              write clears the error unless it passes clearErrorState=False.
 #              So a test here fails if a write that runs while a device
 #              should show an error forgets the argument. Driven through the
@@ -80,8 +80,8 @@ def watch_triggers(plugin_mod, monkeypatch, p, *type_ids):
 class ErrDev:
     """A device that keeps Indigo's rule for the error state: any state write
     clears it unless the write passes clearErrorState=False, and
-    setErrorStateOnServer(None) clears it. No error reads as "" (as Woad
-    gives it). Every error write and every state write is recorded."""
+    setErrorStateOnServer(None) clears it. No error reads as "", as a
+    server gives it. Every error write and every state write is recorded."""
 
     def __init__(self, dev_id=1, name="Bench Plug", type_id="shellyRelay", ip=IP,
                  online=True, error="", enabled=True, **props):
